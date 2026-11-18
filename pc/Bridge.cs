@@ -41,9 +41,10 @@ static class Bridge
     // Alert windows are checked every tick, the log files every LogEveryTicks ticks.
     const int PollMs = 250;
     const int LogEveryTicks = 4;
-    // Alerts within this time of each other go out as one message (one ring): short for the instant
-    // window alerts, longer for log lines (MT5 writes those in bursts anyway).
-    const int InstantBatchMs = 500;
+    // How long to wait for more alerts before sending, so they go out as one message. None for the instant
+    // window alerts (owner's choice, 2026-11-18: speed first; alerts fired at the same instant are one
+    // message anyway, as one jump in the row count); log lines wait, as MT5 writes those in bursts.
+    const int InstantBatchMs = 0;
     const int BatchWaitMs = 2000;
     // How long an alert sent from the window waits for its (late) log line before it's forgotten.
     static readonly TimeSpan MatchLogWithin = TimeSpan.FromMinutes(10);

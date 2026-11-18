@@ -35,7 +35,7 @@ The owner is a non-coder on a Xiaomi phone: explain manual steps plainly, Xiaomi
   "Alert" dialogs of terminal64.exe processes; per window handle tracks LVM_GETITEMCOUNT of its
   SysListView32 and WM_GETTEXT of its Edit (= newest message). Row increase k → one alert with the Edit
   text and `more` = k−1 (source empty); windows open at start-up are a baseline. MT5's list cells can't
-  be read (LVM_GETITEMTEXT returns 0 – owner-drawn), so only count + newest text. Batched 500 ms.
+  be read (LVM_GETITEMTEXT returns 0 – owner-drawn), so only count + newest text. Sent at once (no grouping wait – owner chose speed; was 500 ms).
   **Log path** (every 4th tick): finds MT5 data folders (`%APPDATA%\MetaQuotes\Terminal\*\origin.txt` +
   `MQL5`), tails each newest `MQL5\Logs\yyyymmdd.log` (UTF-16LE) from its end, picks lines whose 5th tab
   field starts with `Alert: `. **MT5 buffers this log: lines reach disk 25–40 s after the alert**
