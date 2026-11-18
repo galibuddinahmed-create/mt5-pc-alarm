@@ -1,7 +1,7 @@
 # MT5 PC Alarm – notes for Claude
 
-Two parts: an Android app (Kotlin, no AndroidX, no dependencies) that rings an alarm, and a Windows
-"bridge" (`pc/MT5PcAlarmBridge.cs`) that sends every MT5 `Alert(...)` on the PC to it. The owner asked
+Two parts: an Android app (Kotlin, no AndroidX, no dependencies) that rings an alarm, and "MT5 PC Alarm
+for Windows" (`pc/`, a WinForms tray app, one .exe) that sends every MT5 `Alert(...)` on the PC to it. The owner asked
 for this explicitly **instead of reading phone notifications** (MT Alarm, the sibling app, does that and
 Play Protect blocked it). Never add a NotificationListenerService here.
 The owner is a non-coder on a Xiaomi phone: explain manual steps plainly, Xiaomi-specific.
@@ -12,15 +12,26 @@ The owner is a non-coder on a Xiaomi phone: explain manual steps plainly, Xiaomi
   publishes a signed APK to Releases (`.../releases/latest/download/MT5-PC-Alarm.apk`). Same signing key
   and secrets as the owner's other apps; never regenerate the key. Two more secrets, `LINK_TOPIC` and
   `LINK_KEY`, are baked into `BuildConfig`; they must equal `%USERPROFILE%\MT5PcAlarm\link.txt` on the PC.
-- Bridge: C# 5 (`csc.exe` from .NET Framework 4: no `$""`, no `?.`, no expression-bodied members).
-  `pc/install.ps1` compiles it into `%USERPROFILE%\MT5PcAlarm` (not AppData: the Claude app's AppData
-  writes are virtualised and invisible to Task Scheduler), registers the "MT5 PC Alarm bridge" task
-  (at log-on + every 5 min, IgnoreNew; a mutex keeps one copy) and starts it. Re-run after any change.
-  Keep install.ps1 ASCII-only (PowerShell 5.1).
+- Windows app: C# 5 (`csc.exe` from .NET Framework 4: no `$""`, no `?.`, no expression-bodied members),
+  built by `pc/build.ps1` (Program, Bridge, AlertWindows, Installer, TrayApp, BakedLink + `app.ico`).
+  CI job `windows-app` (windows-latest, after the APK job creates the release) writes LINK_TOPIC/LINK_KEY
+  and the version into `BakedLink.cs`, builds, checks `--check-link`, and uploads
+  `MT5-PC-Alarm-Windows.exe` to the same release. Keep `BakedLink.cs` empty in git. The .exe installs
+  itself into `%USERPROFILE%\MT5PcAlarm\MT5PcAlarm.exe` (not AppData: the Claude app's AppData/registry
+  writes are virtualised), registers the Task Scheduler task "MT5 PC Alarm" (log-on trigger only,
+  `--autostart`), adds desktop + Start-menu shortcuts, and removes the old script version (task "MT5 PC
+  Alarm bridge", MT5PcAlarmBridge.exe, "Test MT5 phone alarm" shortcut). Re-running a newer .exe updates
+  (signals `Local\MT5PcAlarm.Quit`, waits, copies). For Claude: `pc/install.ps1` builds locally (uses
+  link.txt) and runs `--install --quiet`, which starts it via `schtasks /Run` so it isn't Claude's child.
+  Keep the .ps1 files ASCII-only (PowerShell 5.1). `--snapshot F.png` draws the window with sample data.
 
 ## How it fits together
 
-- Bridge (1.2), 250 ms loop. **Instant path** (`AlertWindows.cs`): EnumWindows for visible `#32770`
+- Bridge engine (`Bridge.cs`, engine 2.0) runs on a background thread of the tray app; restarts its loop
+  after an exception; `GetStatus()` feeds the window/icon (Verdict: red = not linked or relay unreachable
+  > 1 min, amber = no MT5 open / reconnecting / waiting, green otherwise); relay health = GET
+  `/v1/health` once a minute when nothing was sent. Quit from the tray sends a `closed` heartbeat (the
+  phone shows "PC app closed"); quitting for an update doesn't. 250 ms loop. **Instant path** (`AlertWindows.cs`): EnumWindows for visible `#32770`
   "Alert" dialogs of terminal64.exe processes; per window handle tracks LVM_GETITEMCOUNT of its
   SysListView32 and WM_GETTEXT of its Edit (= newest message). Row increase k → one alert with the Edit
   text and `more` = k−1 (source empty); windows open at start-up are a baseline. MT5's list cells can't
@@ -59,6 +70,7 @@ The owner is a non-coder on a Xiaomi phone: explain manual steps plainly, Xiaomi
   MT5's built-in price alerts (Toolbox → Alerts) with action "Alert" probably show in the same Alert
   window and would now ring too (instant path only; not verified).
 - Testing: `pc/test/run-test-alerts.ps1 [-Terminal X]` opens a closed spare MT5 (default Ultima Markets)
-  with `/config` [StartUp] Script=MT5PcAlarmTest (1 alert, then 2 at once), then closes it. Run the
-  bridge from a scratch folder with its own link.txt (a throwaway topic) to keep the phone out of it;
-  the installed bridge must be stopped first (single-instance mutex).
+  with `/config` [StartUp] Script=MT5PcAlarmTest (1 alert, then 2 at once), then closes it. To keep the
+  phone out of it, stop the installed app (single-instance mutex `Local\MT5PcAlarm`), run a copy with
+  `--portable --autostart` next to a link.txt with a throwaway topic, subscribe to that topic, then
+  `schtasks /Run /TN "MT5 PC Alarm"` to restart the real one.

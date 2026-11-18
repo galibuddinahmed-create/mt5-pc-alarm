@@ -9,16 +9,16 @@ the alerts straight from your PC.
 ## How it works
 
 ```
-MT5 on the PC ──► MT5 PC Alarm bridge (PC) ──► ntfy.sh relay ──► MT5 PC Alarm app (phone) ──► ⏰
+MT5 on the PC ──► MT5 PC Alarm (PC app)    ──► ntfy.sh relay ──► MT5 PC Alarm app (phone) ──► ⏰
   Alert(...)       sees MT5's Alert window,      free, no          stays connected,
                    locks each alert with         account;          unlocks the alert,
                    your private key              sees only         rings
                                                  locked text
 ```
 
-- **On the PC**, a small background program (the *bridge*) watches **every MT5** on the PC: Fusion Markets,
-  FTMO, LiteFinance, Ultima Markets and City Traders Imperium. It starts automatically when you log in to
-  Windows and has no window. It notices an alert two ways:
+- **On the PC**, **MT5 PC Alarm for Windows** (a small app with a bell icon by the clock) watches **every
+  MT5** on the PC: Fusion Markets, FTMO, LiteFinance, Ultima Markets and City Traders Imperium. It starts
+  automatically when you log in to Windows. It notices an alert two ways:
   - **Instantly**, from MT5's **Alert** pop-up window, which it checks 4 times a second. The phone gets
     the alert about 1 second after it pops up on the PC. If several alerts pop up at the same instant,
     the phone rings once and shows the newest one with **"+2 more"**. The window only shows the newest
@@ -82,15 +82,47 @@ The PC checks in every 15 minutes and straight away when an MT5 opens or closes.
 sleep, shuts down or you log off, it tells the phone just before. If that last message can't get out in
 time, the phone shows "PC offline?" after 35 minutes without a check-in.
 
-## Getting the APK (the app file)
+## Getting the apps
 
-You don't build anything yourself. Every time the code changes, GitHub builds a fresh signed APK and puts it
-on this repository's **Releases** page.
+You don't build anything yourself. Every time the code changes, GitHub builds both apps and puts them on
+this repository's **Releases** page. Make sure you're logged in to github.com, because the repository is
+private. These links always download the newest version:
 
-On your phone, open Chrome, make sure you're logged in to github.com, then tap this link. It always
-downloads the newest version:
+- Phone: **<https://github.com/galibuddinahmed-create/mt5-pc-alarm/releases/latest/download/MT5-PC-Alarm.apk>**
+- PC: **<https://github.com/galibuddinahmed-create/mt5-pc-alarm/releases/latest/download/MT5-PC-Alarm-Windows.exe>**
 
-**<https://github.com/galibuddinahmed-create/mt5-pc-alarm/releases/latest/download/MT5-PC-Alarm.apk>**
+Both have your private link key built in, so they find each other with no setup. Keep them to yourself.
+
+## Installing it on a PC (any Windows 10 or 11 PC)
+
+1. Download **MT5-PC-Alarm-Windows.exe** from the link above and double-click it.
+2. Windows may say **"Windows protected your PC"**, because the app isn't from a known publisher. Click
+   **More info**, then **Run anyway**.
+3. Click **Yes** to install. It puts itself in `C:\Users\<you>\MT5PcAlarm`, starts when you log in to
+   Windows, and adds an **MT5 PC Alarm** icon to the desktop and the Start menu. Nothing else needs
+   installing.
+4. Its window opens, and a **bell icon** appears by the clock (click **^** if it's hidden there). Click
+   **Send a test alarm to my phone**.
+
+To **update**, download the newest .exe and double-click it the same way. To move to a **new PC**, install it
+there, then on the old PC remove it:
+
+```powershell
+& "$env:USERPROFILE\MT5PcAlarm\MT5PcAlarm.exe" --uninstall
+```
+
+### The bell icon by the clock
+
+| Bell | Meaning |
+|---|---|
+| Green | Sending MT5 alerts to your phone; at least one MT5 is open. |
+| Amber | Needs a look: no MT5 open, reconnecting, or alerts waiting to be sent. |
+| Red | Alerts can't reach your phone (no internet), or this copy isn't linked. |
+
+Click the bell to open the window. It shows the status, your MT5s (open or closed), the alerts it sent and
+how, the **Send a test alarm to my phone** button, and **Start when I log in to Windows**. Closing the
+window keeps the app running. To stop it, right-click the bell and choose **Quit**. Your phone then shows
+"PC app closed".
 
 ## Installing it on your Xiaomi / Redmi / POCO phone
 
@@ -120,21 +152,22 @@ Then tap **Done**.
 
 ## Test checklist
 
-- [ ] Press **Test alarm** in the app. It should ring until you press **Stop alarm**.
-- [ ] On the PC, double-click **Test MT5 phone alarm** on the desktop. Within a few seconds the phone should
-      ring and show "Test alarm from your PC".
-- [ ] Lock the phone and leave it for 15 minutes. Double-click the test shortcut again. It should still ring.
-- [ ] Restart the phone and don't open the app. After a minute or two, run the test again. It should still
+- [ ] Press **Test alarm** in the phone app. It should ring until you press **Stop alarm**.
+- [ ] On the PC, click the bell by the clock, then **Send a test alarm to my phone**. Within a few seconds
+      the phone should ring and show "Test alarm from your PC".
+- [ ] Lock the phone and leave it for 15 minutes. Send the test again. It should still ring.
+- [ ] Restart the phone and don't open the app. After a minute or two, send the test again. It should still
       ring.
-- [ ] Wait for a real alert from one of your indicators. The phone rings, and the alert is listed on the main
-      screen with the MT5, indicator and chart.
+- [ ] Wait for a real alert from one of your indicators, or run the MT5 test below. The phone rings about a
+      second after the alert pops up on the PC.
 
 ## If it doesn't ring
 
-- **The app's top line isn't ✅**: follow what it says. Go through the Phone setup guide again, especially
-  Autostart, Battery saver and Lock in Recents.
-- **It says your PC last checked in a long time ago**: the PC is off or asleep, or the bridge isn't
-  running. On the PC, open `%USERPROFILE%\MT5PcAlarm\bridge.log`. The last lines say what it's doing.
+- **The phone app's top line isn't ✅**: follow what it says. Go through the Phone setup guide again,
+  especially Autostart, Battery saver and Lock in Recents.
+- **The phone says your PC last checked in a long time ago, or "PC app closed"**: on the PC, look for the
+  bell by the clock. If it isn't there, double-click **MT5 PC Alarm** on the desktop. If it's red or amber,
+  click it: the window says what's wrong.
 - **The alert is listed but says "didn't ring"**: the line under it says why: alarms switched off, quiet
   hours, that MT5 switched off in Settings, or it arrived too late.
 - **It rang but you heard nothing**: the alarm volume is at zero.
@@ -151,22 +184,20 @@ alert of the pair is listed without ringing.
 powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\OneDrive\Desktop\mt5-pc-alarm\pc\test\run-test-alerts.ps1"
 ```
 
-Add `-Terminal "LiteFinance"` to use a different closed MT5. The desktop shortcut **Test MT5 phone alarm**
-is quicker, but it only tests the link from the bridge to the phone, not MT5 itself.
+Add `-Terminal "LiteFinance"` to use a different closed MT5. The **Send a test alarm to my phone** button is
+quicker, but it only tests the link from the PC to the phone, not MT5 itself.
 
-## The PC side (`pc/`)
+## The PC app's source (`pc/`)
 
-- `MT5PcAlarmBridge.cs` and `AlertWindows.cs`: the bridge, in C#. It's compiled by the C# compiler that comes with Windows, so
-  nothing needs installing.
-- `install.ps1`: builds and installs the bridge into `%USERPROFILE%\MT5PcAlarm` and starts it. It
-  registers the Windows scheduled task **MT5 PC Alarm bridge**, which starts at log-on and restarts the
-  bridge within 5 minutes if it stops. It also adds the **Test MT5 phone alarm** desktop shortcut. Run it
-  again after changing the bridge.
-- `uninstall.ps1`: removes the bridge, the task and the shortcut.
-- `%USERPROFILE%\MT5PcAlarm\link.txt` is the private link: the relay topic and the encryption key. It's
-  created on the first install and never committed. The app is built with the same two values, from the
-  GitHub secrets `LINK_TOPIC` and `LINK_KEY`. If you ever make a new link, update those secrets and install
-  the newly built app.
+- `Program.cs` (starting, installing, updating), `TrayApp.cs` (bell icon and window), `Installer.cs`
+  (start at log-in, shortcuts), `Bridge.cs` (finding and sending alerts), `AlertWindows.cs` (reading MT5's
+  Alert window). It's C#, compiled by the compiler that comes with Windows, so nothing needs installing.
+- `build.ps1` builds `MT5PcAlarm.exe`. GitHub runs it after writing the private link into `BakedLink.cs`.
+- `install.ps1` builds from this folder and installs. A copy built this way has no built-in link and uses
+  `%USERPROFILE%\MT5PcAlarm\link.txt`. That file holds the same relay topic and key as the GitHub secrets
+  `LINK_TOPIC` and `LINK_KEY`. If you ever make a new link, update those secrets, then install the newly
+  built apps on the phone and the PC.
+- The log is `%USERPROFILE%\MT5PcAlarm\bridge.log`; **Open the log** in the window shows it.
 
 The relay's free tier allows 250 messages a day from your PC. Check-ins use about 100 a day, and alerts
 that pop up together count as one. That leaves room for about 140 alert bursts a day. Your busiest day so

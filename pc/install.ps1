@@ -1,35 +1,16 @@
-# Installs (or updates) the MT5 PC Alarm bridge for the current Windows user.
+# Builds MT5 PC Alarm for Windows from the source in this folder and installs (or updates) it for the
+# current Windows user. You normally don't need this: download MT5-PC-Alarm-Windows.exe from the
+# repository's Releases page and double-click it - that copy has the link to your phone built in.
 #
-# - Builds MT5PcAlarmBridge.exe from MT5PcAlarmBridge.cs and AlertWindows.cs with the C# compiler that comes with Windows.
-# - Puts it in %USERPROFILE%\MT5PcAlarm (not AppData: files a packaged app such as the Claude app
-#   creates under AppData go to its private copy, which Task Scheduler can't see).
-# - Creates link.txt there the first time: the private relay topic and encryption key. The phone app
-#   must be built with the same two values (GitHub secrets LINK_TOPIC and LINK_KEY) - see README.
-# - Registers the "MT5 PC Alarm bridge" scheduled task: starts at log-on, and every 5 minutes starts it
-#   again if it isn't running. No window.
-# - Puts a "Test MT5 phone alarm" shortcut on the desktop.
-#
-# Safe to run again after changing MT5PcAlarmBridge.cs; it keeps link.txt. Remove with uninstall.ps1.
-# (Kept to plain ASCII: Windows PowerShell 5.1 misreads other characters in scripts without a BOM.)
+# A copy built here has no built-in link, so it uses %USERPROFILE%\MT5PcAlarm\link.txt. If that file is
+# missing, a new link is made - and then the phone app must be rebuilt with it (GitHub secrets LINK_TOPIC
+# and LINK_KEY), and the downloadable app too.
+# Plain ASCII: Windows PowerShell 5.1 misreads other characters in scripts without a BOM.
 
 $ErrorActionPreference = 'Stop'
-$taskName = 'MT5 PC Alarm bridge'
 $installDir = Join-Path $env:USERPROFILE 'MT5PcAlarm'
-$exe = Join-Path $installDir 'MT5PcAlarmBridge.exe'
 $link = Join-Path $installDir 'link.txt'
 New-Item -ItemType Directory -Force -Path $installDir | Out-Null
-
-# Stop the running copy so its file can be replaced.
-if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) {
-    Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
-}
-Get-Process MT5PcAlarmBridge -ErrorAction SilentlyContinue | Stop-Process -Force
-Start-Sleep -Seconds 1
-
-$csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-& $csc /nologo /codepage:65001 /target:winexe /platform:anycpu /optimize+ "/out:$exe" `
-    (Join-Path $PSScriptRoot 'MT5PcAlarmBridge.cs') (Join-Path $PSScriptRoot 'AlertWindows.cs')
-if ($LASTEXITCODE -ne 0) { throw "Couldn't build the bridge (csc exit code $LASTEXITCODE)." }
 
 if (-not (Test-Path $link)) {
     $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
@@ -47,25 +28,8 @@ if (-not (Test-Path $link)) {
     Write-Host "The phone app must be rebuilt with it (GitHub secrets LINK_TOPIC and LINK_KEY)."
 }
 
-$action = New-ScheduledTaskAction -Execute $exe -WorkingDirectory $installDir
-$atLogOn = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
-$every5 = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5)
-$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable `
-    -DontStopOnIdleEnd -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
-Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $atLogOn, $every5 -Settings $settings `
-    -Description 'Sends MetaTrader 5 alerts from this PC to the MT5 PC Alarm phone app (encrypted, via ntfy.sh).' -Force | Out-Null
-Start-ScheduledTask -TaskName $taskName
-
-# A desktop shortcut that sends a test alarm to the phone.
-$desktop = [Environment]::GetFolderPath('Desktop')
-$shell = New-Object -ComObject WScript.Shell
-$shortcut = $shell.CreateShortcut((Join-Path $desktop 'Test MT5 phone alarm.lnk'))
-$shortcut.TargetPath = $exe
-$shortcut.Arguments = '--test'
-$shortcut.WorkingDirectory = $installDir
-$shortcut.Description = 'Rings the MT5 PC Alarm app on your phone, to check the link works'
-$shortcut.IconLocation = "$env:WINDIR\System32\shell32.dll,168"
-$shortcut.Save()
-
-Write-Host "Installed '$taskName': it runs in the background whenever you're logged in."
-Write-Host "Log: $(Join-Path $installDir 'bridge.log')"
+$exe = Join-Path $PSScriptRoot 'build\MT5PcAlarm.exe'
+& (Join-Path $PSScriptRoot 'build.ps1') -Out $exe
+$p = Start-Process $exe -ArgumentList '--install', '--quiet' -PassThru -Wait
+if ($p.ExitCode -ne 0) { throw "Installing failed (exit code $($p.ExitCode)); see $installDir\bridge.log." }
+Write-Host 'Installed MT5 PC Alarm: look for the bell icon by the clock. It starts when you log in to Windows.'

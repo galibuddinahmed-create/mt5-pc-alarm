@@ -1,4 +1,5 @@
-// MT5 PC Alarm bridge (the Windows side of the MT5 PC Alarm phone app).
+// The engine of MT5 PC Alarm for Windows (the PC side of the MT5 PC Alarm phone app). Runs on a background
+// thread of the tray app (Program.cs, TrayApp.cs) and reports what it's doing through Bridge.GetStatus().
 //
 // Catches every Alert(...) an indicator, EA or script shows in any MetaTrader 5 terminal on this PC, and
 // sends it, encrypted, to the phone app through the free ntfy.sh relay, which the app stays connected to.
@@ -15,14 +16,10 @@
 // sends a check-in, so the phone can show that the PC is on and which MT5s are open. It checks in at
 // once when an MT5 opens or closes, and says goodbye when the PC goes to sleep, shuts down or logs off.
 //
-// install.ps1 compiles this with the C# compiler that comes with Windows (.NET Framework 4, C# 5 –
-// no string interpolation or ?.) and starts it at log-on from Task Scheduler. No window; it writes
-// bridge.log next to itself. link.txt (next to it, private) holds the relay topic and the encryption
-// key; the phone app is built with the same two values (GitHub secrets LINK_TOPIC and LINK_KEY).
-//
-//   MT5PcAlarmBridge.exe              run (only one copy runs at a time)
-//   MT5PcAlarmBridge.exe --test       send a test alarm to the phone, then exit (exit code 0 = sent)
-//   MT5PcAlarmBridge.exe --vector F   write an encryption test vector (fixed test key) to file F
+// Compiled with the C# compiler that comes with Windows (.NET Framework 4, C# 5 – no string
+// interpolation or ?.). Writes bridge.log in its folder. The private link (relay topic + encryption key)
+// is built into the downloaded app (BakedLink.cs, from the GitHub secrets LINK_TOPIC and LINK_KEY that
+// the phone app is built with too); a local build reads link.txt from its folder instead.
 
 using System;
 using System.Collections.Generic;
@@ -39,7 +36,7 @@ using Microsoft.Win32;
 
 static class Bridge
 {
-    const string Version = "1.2";
+    const string Version = "2.0";
     const string Relay = "https://ntfy.sh/";
     // Alert windows are checked every tick, the log files every LogEveryTicks ticks.
     const int PollMs = 250;
@@ -69,38 +66,195 @@ static class Bridge
     static volatile bool resumed;
     // The terminals being watched, for the goodbye message (sent from Windows' event thread).
     static volatile List<Watcher> watcherSnapshot = new List<Watcher>();
+    static volatile bool stopping;
+    static Thread worker;
 
-    static int Main(string[] args)
+    public static string Folder { get { return dir; } }
+    public static string LogFile { get { return logFile; } }
+
+    /// <summary>"built in", "link.txt" or null (not linked).</summary>
+    public static string LinkSource { get; private set; }
+
+    public static string AppVersion
     {
-        dir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
+        get { return BakedLink.Version; }
+    }
+
+    /// <summary>Sets the folder for bridge.log, state.txt and (local builds) link.txt.</summary>
+    public static void Init(string folder)
+    {
+        dir = folder;
         logFile = Path.Combine(dir, "bridge.log");
         stateFile = Path.Combine(dir, "state.txt");
         linkFile = Path.Combine(dir, "link.txt");
-        ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
+    }
 
-        if (args.Length >= 2 && args[0] == "--vector") return WriteVector(args[1]);
-        if (!LoadLink())
-        {
-            Log("Can't start: " + linkFile + " is missing or incomplete. Run install.ps1 again.");
-            return 2;
-        }
-        if (args.Length >= 1 && args[0] == "--test") return SendTest() ? 0 : 1;
+    public static bool HasBakedLink
+    {
+        get { return BakedLink.Topic.Length > 0 && BakedLink.Key.Length > 0; }
+    }
 
-        bool first;
-        using (var mutex = new Mutex(true, "Local\\MT5PcAlarmBridge", out first))
+    /// <summary>Starts watching MT5 and sending alerts on a background thread.</summary>
+    public static void Start()
+    {
+        stopping = false;
+        worker = new Thread(RunSafely);
+        worker.IsBackground = true;
+        worker.Name = "bridge";
+        worker.Start();
+    }
+
+    /// <summary>
+    /// Stops watching. With goodbye, first tells the phone the app was closed, so it doesn't just look like
+    /// the PC went quiet.
+    /// </summary>
+    public static void Stop(bool goodbye)
+    {
+        stopping = true;
+        if (goodbye && topic != null) SayGoodbye("closed");
+        if (worker != null) worker.Join(3000);
+        Log("Stopped" + (goodbye ? " (closed by you)." : "."));
+    }
+
+    static void RunSafely()
+    {
+        while (!stopping)
         {
-            if (!first) return 0; // already running
             try
             {
                 Run();
             }
             catch (Exception e)
             {
-                Log("Stopped by an error: " + e);
-                return 3;
+                Log("Error, starting again in 5 seconds: " + e);
+                SetStatus(s => s.Problem = "Had an error and restarted (see the log).");
+                Thread.Sleep(5000);
             }
         }
-        return 0;
+    }
+
+    // ---- Status for the window and tray icon ---------------------------------------------------
+
+    public class TerminalStatus
+    {
+        public string Name;
+        public bool Open;
+    }
+
+    public class SentRecord
+    {
+        public DateTime Time; // UTC
+        public string Terminal;
+        public string Text;
+        public string How;
+    }
+
+    public class Status
+    {
+        public List<TerminalStatus> Terminals = new List<TerminalStatus>();
+        /// <summary>null = not checked yet.</summary>
+        public bool? RelayOk;
+        public DateTime RelayCheckedAt;
+        public DateTime RelayFailingSince;
+        public string RelayError;
+        public DateTime LastCheckIn;
+        public int Waiting;
+        public List<SentRecord> Recent = new List<SentRecord>();
+        public int SentToday;
+        public DateTime Today;
+        public string WindowProblem;
+        public string Problem;
+
+        public Status Copy()
+        {
+            var c = (Status)MemberwiseClone();
+            c.Terminals = Terminals.Select(t => new TerminalStatus { Name = t.Name, Open = t.Open }).ToList();
+            c.Recent = Recent.ToList();
+            return c;
+        }
+    }
+
+    static readonly object statusLock = new object();
+    static readonly Status status = new Status();
+
+    public static Status GetStatus()
+    {
+        lock (statusLock) return status.Copy();
+    }
+
+    static void SetStatus(Action<Status> change)
+    {
+        lock (statusLock) change(status);
+    }
+
+    static void RecordSent(IEnumerable<AlertItem> alerts)
+    {
+        SetStatus(s =>
+        {
+            DateTime today = DateTime.Now.Date;
+            if (s.Today != today)
+            {
+                s.Today = today;
+                s.SentToday = 0;
+            }
+            foreach (AlertItem a in alerts)
+            {
+                s.SentToday += a.Silent ? 0 : 1 + a.More;
+                s.Recent.Insert(0, new SentRecord
+                {
+                    Time = a.Time,
+                    Terminal = a.Terminal,
+                    Text = a.Text + (a.More > 0 ? "  (+" + a.More + " more)" : ""),
+                    How = a.Test ? "test" : a.Instant ? "instant" : a.Silent ? "details, no ring" : "from log (late)",
+                });
+            }
+            if (s.Recent.Count > 50) s.Recent.RemoveRange(50, s.Recent.Count - 50);
+        });
+    }
+
+    static void RecordRelay(bool ok, string error)
+    {
+        SetStatus(s =>
+        {
+            DateTime now = DateTime.UtcNow;
+            if (!ok && s.RelayOk != false) s.RelayFailingSince = now;
+            s.RelayOk = ok;
+            s.RelayCheckedAt = now;
+            s.RelayError = ok ? null : error;
+        });
+    }
+
+    static int healthCheckRunning;
+
+    /// <summary>When nothing was sent for a minute, asks the relay whether it's reachable (doesn't use up messages).</summary>
+    static void CheckRelayInBackground()
+    {
+        if (Interlocked.CompareExchange(ref healthCheckRunning, 1, 0) != 0) return;
+        ThreadPool.QueueUserWorkItem(_ =>
+        {
+            try
+            {
+                var request = (HttpWebRequest)WebRequest.Create(Relay + "v1/health");
+                request.Timeout = 10000;
+                request.ReadWriteTimeout = 10000;
+                request.UserAgent = "MT5PcAlarm/" + AppVersion;
+                using (var response = (HttpWebResponse)request.GetResponse()) RecordRelay(true, null);
+            }
+            catch (WebException e)
+            {
+                var response = e.Response as HttpWebResponse;
+                RecordRelay(false, response != null ? "HTTP " + (int)response.StatusCode : e.Status.ToString());
+                if (response != null) response.Close();
+            }
+            catch (Exception e)
+            {
+                RecordRelay(false, e.GetType().Name);
+            }
+            finally
+            {
+                Interlocked.Exchange(ref healthCheckRunning, 0);
+            }
+        });
     }
 
     // ---- Main loop ------------------------------------------------------------------------------
@@ -112,11 +266,14 @@ static class Bridge
         public DateTime Created;
         public int Count;
         public string Summary;
+        public List<AlertItem> Items = new List<AlertItem>();
     }
+
+    static bool watchingPower;
 
     static void Run()
     {
-        Log("Started, version " + Version);
+        Log("Started, version " + AppVersion + " (engine " + Version + ")");
         var saved = LoadState();
         var watchers = new Dictionary<string, Watcher>(StringComparer.OrdinalIgnoreCase);
         var pending = new List<AlertItem>();
@@ -130,9 +287,15 @@ static class Bridge
         string lastOpen = null;
         bool urgent = false;
         long tick = 0;
-        WatchPower();
+        DateTime lastRelayContact = DateTime.MinValue;
+        DateTime nextHealthCheck = DateTime.MinValue;
+        if (!watchingPower)
+        {
+            watchingPower = true;
+            WatchPower();
+        }
 
-        while (true)
+        while (!stopping)
         {
             DateTime now = DateTime.UtcNow;
             tick++;
@@ -142,9 +305,20 @@ static class Bridge
                 watcherSnapshot = watchers.Values.ToList();
                 nextRescan = now + RescanEvery;
                 // An MT5 opened or closed: tell the phone now rather than at the next check-in.
-                string open = string.Join("|", OpenNames(watchers.Values));
+                List<string> openNames = OpenNames(watchers.Values);
+                string open = string.Join("|", openNames);
                 if (lastOpen != null && open != lastOpen) nextHeartbeat = now;
                 lastOpen = open;
+                var terminals = watchers.Values.OrderBy(w => w.Name)
+                    .Select(w => new TerminalStatus { Name = w.Name, Open = openNames.Contains(w.Name) }).ToList();
+                SetStatus(s => s.Terminals = terminals);
+            }
+
+            // Nothing sent for a minute: check the relay is still reachable, for the status icon.
+            if (now - lastRelayContact > TimeSpan.FromMinutes(1) && now >= nextHealthCheck)
+            {
+                nextHealthCheck = now.AddMinutes(1);
+                CheckRelayInBackground();
             }
             if (resumed)
             {
@@ -168,6 +342,7 @@ static class Bridge
             catch (Exception e)
             {
                 ReportWindowError(e);
+                SetStatus(s => s.WindowProblem = "Can't check MT5's Alert windows, so alerts arrive about 30 seconds late (from the logs).");
             }
 
             // Backup: the log files.
@@ -219,16 +394,26 @@ static class Bridge
             {
                 var next = queue[0];
                 string error;
-                int status;
-                if (Post(Seal(next.Json), out error, out status))
+                int httpStatus;
+                if (Post(Seal(next.Json), out error, out httpStatus))
                 {
                     queue.RemoveAt(0);
                     if (failures > 0) Log("Relay reachable again.");
                     failures = 0;
-                    if (next.Kind == "alerts") Log("Sent " + next.Count + " alert(s): " + next.Summary);
+                    lastRelayContact = DateTime.UtcNow;
+                    RecordRelay(true, null);
+                    if (next.Kind == "alerts")
+                    {
+                        Log("Sent " + next.Count + " alert(s): " + next.Summary);
+                        RecordSent(next.Items);
+                    }
+                    else
+                    {
+                        SetStatus(s => s.LastCheckIn = DateTime.UtcNow);
+                    }
                     continue;
                 }
-                if (status >= 400 && status < 500 && status != 429 && status != 408)
+                if (httpStatus >= 400 && httpStatus < 500 && httpStatus != 429 && httpStatus != 408)
                 {
                     // The relay will never take this one (e.g. too big); don't let it block the rest.
                     queue.RemoveAt(0);
@@ -236,14 +421,17 @@ static class Bridge
                     continue;
                 }
                 failures++;
+                RecordRelay(false, error);
                 if (failures == 1 || failures % 30 == 0)
                 {
                     Log("Can't reach the relay (" + error + "); " + queue.Count + " message(s) waiting. Retrying.");
                 }
-                int waitSeconds = status == 429 ? 60 : failures == 1 ? 5 : failures == 2 ? 10 : failures == 3 ? 30 : 60;
+                int waitSeconds = httpStatus == 429 ? 60 : failures == 1 ? 5 : failures == 2 ? 10 : failures == 3 ? 30 : 60;
                 nextSend = DateTime.UtcNow.AddSeconds(waitSeconds);
                 break;
             }
+            int waiting = queue.Count(o => o.Kind == "alerts");
+            SetStatus(s => s.Waiting = waiting);
 
             Thread.Sleep(PollMs);
         }
@@ -323,6 +511,7 @@ static class Bridge
         firstWindowScan = false;
 
         foreach (IntPtr gone in windowStates.Keys.Where(h => !AlertWindows.Exists(h)).ToList()) windowStates.Remove(gone);
+        if (lastWindowError != null) SetStatus(s => s.WindowProblem = null);
         lastWindowError = null;
         return found;
     }
@@ -526,6 +715,7 @@ static class Bridge
                 Json = json,
                 Created = DateTime.UtcNow,
                 Count = chunk.Count,
+                Items = chunk,
                 Summary = (chunk.Any(a => a.Instant) ? "instant" : chunk.All(a => a.Silent) ? "details from log, no ring" : "from log") +
                     (chunk.Sum(a => a.More) > 0 ? " (+" + chunk.Sum(a => a.More) + " more)" : "") + ": " +
                     Shorten(chunk[0].Terminal + " - " + chunk[0].Text, 120),
@@ -557,8 +747,10 @@ static class Bridge
         return new Outgoing { Kind = "heartbeat", Json = json, Created = DateTime.UtcNow, Count = 0, Summary = "" };
     }
 
-    static bool SendTest()
+    /// <summary>Sends a test alarm straight away. Null if sent, otherwise why not.</summary>
+    public static string SendTest()
     {
+        if (topic == null) return "this copy isn't linked to your phone";
         var test = new AlertItem
         {
             Time = DateTime.UtcNow,
@@ -569,10 +761,12 @@ static class Bridge
         };
         string json = "{\"v\":1,\"type\":\"alerts\",\"sent\":" + Ms(DateTime.UtcNow) + ",\"alerts\":[" + AlertJson(test, MaxTextLength) + "]}";
         string error;
-        int status;
-        bool ok = Post(Seal(json), out error, out status);
+        int httpStatus;
+        bool ok = Post(Seal(json), out error, out httpStatus);
         Log(ok ? "Test alarm sent." : "Test alarm NOT sent: " + error);
-        return ok;
+        RecordRelay(ok, error);
+        if (ok) RecordSent(new[] { test });
+        return ok ? null : error;
     }
 
     static bool Post(string body, out string error, out int status)
@@ -658,7 +852,7 @@ static class Bridge
         return "m1." + Convert.ToBase64String(body);
     }
 
-    static int WriteVector(string path)
+    public static int WriteVector(string path)
     {
         byte[] secret = new byte[32];
         for (int i = 0; i < 32; i++) secret[i] = (byte)i;
@@ -672,17 +866,43 @@ static class Bridge
         return 0;
     }
 
-    static bool LoadLink()
+    /// <summary>The link built into the app; otherwise (a local build) link.txt in the app's folder.</summary>
+    public static bool LoadLink()
     {
-        if (!File.Exists(linkFile)) return false;
-        string key = null;
+        if (HasBakedLink && UseLink(BakedLink.Topic, BakedLink.Key))
+        {
+            LinkSource = "built in";
+            return true;
+        }
+        if (linkFile == null || !File.Exists(linkFile)) return false;
+        string fileTopic = null, key = null;
         foreach (string raw in File.ReadAllLines(linkFile))
         {
             string line = raw.Trim();
-            if (line.StartsWith("topic=")) topic = line.Substring(6).Trim();
+            if (line.StartsWith("topic=")) fileTopic = line.Substring(6).Trim();
             else if (line.StartsWith("key=")) key = line.Substring(4).Trim();
         }
-        if (string.IsNullOrEmpty(topic) || string.IsNullOrEmpty(key)) return false;
+        if (!UseLink(fileTopic, key)) return false;
+        LinkSource = "link.txt";
+        return true;
+    }
+
+    /// <summary>
+    /// For checking a build without sending anything: 0 = linked (and the same link as linkTxt, if that
+    /// exists), 2 = not linked, 3 = linked to a different topic than linkTxt.
+    /// </summary>
+    public static int CheckLink(string linkTxt)
+    {
+        if (!LoadLink()) return 2;
+        if (!File.Exists(linkTxt)) return 0;
+        string other = File.ReadAllLines(linkTxt).Select(l => l.Trim())
+            .Where(l => l.StartsWith("topic=")).Select(l => l.Substring(6).Trim()).FirstOrDefault();
+        return other == null || other == topic ? 0 : 3;
+    }
+
+    static bool UseLink(string linkTopic, string key)
+    {
+        if (string.IsNullOrEmpty(linkTopic) || string.IsNullOrEmpty(key)) return false;
         byte[] secret;
         try
         {
@@ -693,6 +913,7 @@ static class Bridge
             return false;
         }
         if (secret.Length != 32) return false;
+        topic = linkTopic;
         DeriveKeys(secret);
         return true;
     }

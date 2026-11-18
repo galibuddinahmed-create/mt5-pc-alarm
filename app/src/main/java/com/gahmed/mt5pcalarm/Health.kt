@@ -48,7 +48,7 @@ object Health {
         val popupAllowed: Boolean,
         val batteryUnrestricted: Boolean,
         val pcLastSeen: Long,
-        /** "on", or what the PC said last: "sleep", "shutdown", "logoff". */
+        /** "on", or what the PC said last: "sleep", "shutdown", "logoff", "closed" (you quit MT5 PC Alarm). */
         val pcState: String,
         val openTerminals: List<String>,
         val mutedTerminals: Set<String>,
@@ -99,11 +99,15 @@ object Health {
             f.pcState == "logoff" -> Check(
                 Level.WARN, "You logged off Windows at ${f.stamp(seen)}", "Log in to Windows on the PC to get alerts.",
             )
+            f.pcState == "closed" -> Check(
+                Level.WARN, "MT5 PC Alarm was closed on the PC at ${f.stamp(seen)}",
+                "Start it again on the PC: double-click “MT5 PC Alarm” on the desktop.",
+            )
             pcFresh -> Check(Level.OK, "PC on – checked in ${f.stamp(seen)}")
             else -> Check(
                 Level.WARN, "PC: no check-in since ${f.stamp(seen)} – off, asleep or offline?",
-                "If the PC is on and online, the MT5 PC Alarm bridge may have stopped. On the PC, open " +
-                    "%USERPROFILE%\\MT5PcAlarm\\bridge.log, or ask Claude to check it.",
+                "If the PC is on and online, look for the MT5 PC Alarm bell by the PC's clock (green = working). " +
+                    "If it isn't there, double-click “MT5 PC Alarm” on the PC's desktop.",
             )
         }
 
@@ -182,6 +186,7 @@ object Health {
                     f.pcState == "sleep" -> "PC asleep"
                     f.pcState == "shutdown" -> "PC shut down"
                     f.pcState == "logoff" -> "logged off on PC"
+                    f.pcState == "closed" -> "PC app closed"
                     else -> "PC offline?"
                 }
             }

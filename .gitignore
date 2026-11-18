@@ -17,3 +17,6 @@ local.properties
 link.txt
 state.txt
 bridge.log
+
+# Local builds of the Windows app
+pc/build/
