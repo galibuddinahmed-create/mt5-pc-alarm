@@ -73,4 +73,6 @@ The owner is a non-coder on a Xiaomi phone: explain manual steps plainly, Xiaomi
   with `/config` [StartUp] Script=MT5PcAlarmTest (1 alert, then 2 at once), then closes it. To keep the
   phone out of it, stop the installed app (single-instance mutex `Local\MT5PcAlarm`), run a copy with
   `--portable --autostart` next to a link.txt with a throwaway topic, subscribe to that topic, then
-  `schtasks /Run /TN "MT5 PC Alarm"` to restart the real one.
+  `schtasks /Run /TN "MT5 PC Alarm"` to restart the real one. **Delete
+  `%USERPROFILE%\MT5PcAlarm\state.txt` before that restart**: otherwise the real app resumes its logs
+  from before the test and sends the test alerts to the phone (happened 2026-11-18 15:07).
