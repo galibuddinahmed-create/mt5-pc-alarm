@@ -1,0 +1,105 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:clipToPadding="false"
+    android:fillViewport="true">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="16dp">
+
+        <TextView
+            style="@style/Title"
+            android:text="@string/app_name" />
+
+        <TextView
+            android:id="@+id/tvStatus"
+            style="@style/StatusLine"
+            android:textSize="18sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tvPc"
+            style="@style/StatusLine" />
+
+        <TextView
+            android:id="@+id/tvQuiet"
+            style="@style/StatusLine"
+            android:visibility="gone" />
+
+        <TextView
+            android:id="@+id/tvWarning"
+            style="@style/StatusLine"
+            android:textColor="@color/problem"
+            android:visibility="gone" />
+
+        <Button
+            android:id="@+id/btnStopAlarm"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:backgroundTint="@color/problem"
+            android:minHeight="64dp"
+            android:text="@string/stop_alarm"
+            android:textColor="#FFFFFF"
+            android:textSize="18sp"
+            android:visibility="gone" />
+
+        <Switch
+            android:id="@+id/swAlarms"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:minHeight="48dp"
+            android:text="@string/alarms_switch"
+            android:textSize="16sp" />
+
+        <Button
+            android:id="@+id/btnTestAlarm"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/test_alarm" />
+
+        <TextView
+            style="@style/Section"
+            android:text="@string/recent" />
+
+        <TextView
+            android:id="@+id/tvHistoryEmpty"
+            style="@style/Note"
+            android:text="@string/recent_empty" />
+
+        <LinearLayout
+            android:id="@+id/history"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical" />
+
+        <Button
+            android:id="@+id/btnClearHistory"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/clear_list" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/btnSettings"
+                style="@style/WideButton"
+                android:text="@string/settings" />
+
+            <Button
+                android:id="@+id/btnSetup"
+                style="@style/WideButton"
+                android:text="@string/setup_guide" />
+        </LinearLayout>
+    </LinearLayout>
+</ScrollView>

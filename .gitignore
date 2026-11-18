@@ -1,0 +1,19 @@
+.gradle/
+build/
+app/build/
+local.properties
+.idea/
+*.iml
+.DS_Store
+
+# Signing keys must never be committed
+*.jks
+*.keystore
+*.p12
+*.pem
+
+# PC bridge: built program, its private link and its logs live in %USERPROFILE%\MT5PcAlarm, never here
+*.exe
+link.txt
+state.txt
+bridge.log

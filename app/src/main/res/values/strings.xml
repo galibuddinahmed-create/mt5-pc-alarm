@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">MT5 PC Alarm</string>
+    <string name="settings">Settings</string>
+    <string name="setup_guide">Phone setup guide</string>
+    <string name="stop_alarm">Stop alarm</string>
+    <string name="alarms_switch">Ring alarms for MT5 alerts</string>
+    <string name="test_alarm">Test alarm</string>
+    <string name="recent">Recent MT5 alerts from your PC</string>
+    <string name="recent_empty">Nothing yet. When an indicator or EA in MT5 on your PC shows an alert, it appears here with whether the alarm rang.</string>
+    <string name="clear_list">Clear list</string>
+    <string name="terminals">Which MT5s ring</string>
+    <string name="terminals_empty">Your PC hasn\'t checked in yet. Its MT5s appear here once it does.</string>
+    <string name="terminals_note">Every MT5 on your PC rings unless you switch it off here. An MT5 you switch off is still listed on the main screen.</string>
+    <string name="alarm">Alarm</string>
+    <string name="vibrate_switch">Vibrate while ringing</string>
+    <string name="alarm_note">The alarm rings at your phone’s alarm volume, even on silent, until you press “Stop alarm”, swipe its notification away or open the app. An alert that arrives while it rings keeps it ringing.</string>
+    <string name="quiet_hours">Quiet hours</string>
+    <string name="quiet_hours_on">Quiet hours on</string>
+    <string name="quiet_hours_note">Uses your phone’s clock. During quiet hours nothing rings, but alerts are still listed.</string>
+    <string name="how_it_works">How it connects to your PC</string>
+    <string name="how_it_works_text">A small helper on your PC (“MT5 PC Alarm bridge”) watches every MT5 for alerts. It locks each alert with a key only your PC and this app have, and sends it through ntfy.sh, a free relay service that this app stays connected to. The relay only ever sees locked messages.\n\nIf the phone is offline for a while, alerts sent meanwhile arrive when it reconnects (up to 12 hours). Those older than 15 minutes are listed but don’t ring.\n\nAlerts only come while your PC is on, logged in and online.</string>
+    <string name="test_from_pc">On your PC, double-click “Test MT5 phone alarm” on the desktop. Within a few seconds this phone rings and the test appears on the main screen.\n\nFrom then on, every alert an indicator or EA shows in MT5 on your PC rings here, as long as the PC is on and online. You can also test just this phone’s alarm sound:</string>
+</resources>

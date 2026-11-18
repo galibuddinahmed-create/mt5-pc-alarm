@@ -1,0 +1,96 @@
+name: Build APK
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v7
+
+      - name: Install Java 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: '9.6.1'
+
+      - name: Prepare signing key and PC link
+        id: signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          LINK_TOPIC: ${{ secrets.LINK_TOPIC }}
+          LINK_KEY: ${{ secrets.LINK_KEY }}
+        run: |
+          missing=""
+          for name in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD LINK_TOPIC LINK_KEY; do
+            if [ -z "${!name}" ]; then missing="$missing $name"; fi
+          done
+          if [ -n "$missing" ]; then
+            echo "::warning::Secrets missing:$missing. The code will be checked, but no APK will be produced."
+            echo "available=false" >> "$GITHUB_OUTPUT"
+          else
+            printf '%s' "$KEYSTORE_BASE64" | tr -d ' \r\n' | base64 -d > "$RUNNER_TEMP/release.p12"
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Run tests and build the APK
+        env:
+          SIGNING_STORE_FILE: ${{ steps.signing.outputs.available == 'true' && format('{0}/release.p12', runner.temp) || '' }}
+          SIGNING_STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          LINK_TOPIC: ${{ secrets.LINK_TOPIC }}
+          LINK_KEY: ${{ secrets.LINK_KEY }}
+        run: gradle --no-daemon --stacktrace test assembleRelease
+
+      - name: Stop if the signing key or PC link is missing
+        if: steps.signing.outputs.available != 'true'
+        run: |
+          echo "::error::The app compiled, but no APK was published because secrets are missing. Add KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD (shared signing key) and LINK_TOPIC, LINK_KEY (from the PC's %USERPROFILE%\MT5PcAlarm\link.txt) under Settings > Secrets and variables > Actions, then re-run this workflow."
+          exit 1
+
+      - name: Name the APK
+        run: |
+          mkdir -p out
+          cp app/build/outputs/apk/release/app-release.apk out/MT5-PC-Alarm.apk
+
+      - name: Upload the APK to this run
+        uses: actions/upload-artifact@v7
+        with:
+          path: out/MT5-PC-Alarm.apk
+          archive: false
+          retention-days: 30
+
+      - name: Publish the APK on the Releases page
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: v1.0.${{ github.run_number }}
+        run: |
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" out/MT5-PC-Alarm.apk --clobber
+          else
+            gh release create "$TAG" out/MT5-PC-Alarm.apk \
+              --target "${{ github.sha }}" \
+              --title "MT5 PC Alarm 1.0.${{ github.run_number }}" \
+              --notes "Tap **MT5-PC-Alarm.apk** below to download it, then open the file on your phone to install." \
+              --latest
+          fi
+          echo "Download link: https://github.com/${{ github.repository }}/releases/latest/download/MT5-PC-Alarm.apk" >> "$GITHUB_STEP_SUMMARY"
