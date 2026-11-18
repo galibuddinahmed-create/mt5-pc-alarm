@@ -31,8 +31,10 @@ The owner is a non-coder on a Xiaomi phone: explain manual steps plainly, Xiaomi
   after an exception; `GetStatus()` feeds the window/icon (Verdict: red = not linked or relay unreachable
   > 1 min, amber = no MT5 open / reconnecting / waiting, green otherwise); relay health = GET
   `/v1/health` once a minute when nothing was sent. Quit from the tray sends a `closed` heartbeat (the
-  phone shows "PC app closed"); quitting for an update doesn't. 250 ms loop. **Instant path** (`AlertWindows.cs`): EnumWindows for visible `#32770`
-  "Alert" dialogs of terminal64.exe processes; per window handle tracks LVM_GETITEMCOUNT of its
+  phone shows "PC app closed"); quitting for an update doesn't. 250 ms loop. **Instant path** (`AlertWindows.cs`): EnumWindows for `#32770`
+  "Alert" dialogs of terminal64.exe processes, **hidden ones too** (closing the Alert window only hides it
+  and its list keeps every alert since MT5 started; skipping hidden windows at start-up made old rows look
+  new – "+4 more" bug, 2026-11-18); per window handle tracks LVM_GETITEMCOUNT of its
   SysListView32 and WM_GETTEXT of its Edit (= newest message). Row increase k → one alert with the Edit
   text and `more` = k−1 (source empty); windows open at start-up are a baseline. MT5's list cells can't
   be read (LVM_GETITEMTEXT returns 0 – owner-drawn), so only count + newest text. Sent at once (no grouping wait – owner chose speed; was 500 ms).

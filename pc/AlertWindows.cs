@@ -16,6 +16,8 @@ class AlertWindow
 {
     public IntPtr Window, List, Edit;
     public uint Pid;
+    /// <summary>Closing the Alert window only hides it; its list keeps the earlier alerts.</summary>
+    public bool Visible;
 }
 
 static class AlertWindows
@@ -39,7 +41,11 @@ static class AlertWindows
     [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SendMessageTimeoutW")]
     static extern IntPtr SendMessageTimeoutText(IntPtr hwnd, uint msg, IntPtr wParam, StringBuilder lParam, uint flags, uint timeout, out IntPtr result);
 
-    /// <summary>The visible Alert windows of the given MT5 processes.</summary>
+    /// <summary>
+    /// The Alert windows of the given MT5 processes, hidden ones too: when you close the Alert window MT5
+    /// only hides it, keeping its earlier rows, and shows it again with one more row at the next alert.
+    /// Counting from the hidden window's rows is what stops those earlier alerts looking new.
+    /// </summary>
     public static List<AlertWindow> Find(ICollection<uint> pids)
     {
         var found = new List<AlertWindow>();
@@ -47,9 +53,9 @@ static class AlertWindows
         {
             uint pid;
             GetWindowThreadProcessId(hwnd, out pid);
-            if (!pids.Contains(pid) || !IsWindowVisible(hwnd)) return true;
+            if (!pids.Contains(pid)) return true;
             if (ClassOf(hwnd) != "#32770" || TitleOf(hwnd) != "Alert") return true;
-            var window = new AlertWindow { Window = hwnd, Pid = pid };
+            var window = new AlertWindow { Window = hwnd, Pid = pid, Visible = IsWindowVisible(hwnd) };
             EnumChildWindows(hwnd, (child, l2) =>
             {
                 string cls = ClassOf(child);

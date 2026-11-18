@@ -484,7 +484,14 @@ static class Bridge
             WindowState before;
             if (!windowStates.TryGetValue(w.Window, out before))
             {
-                // Open before the bridge started: those alerts are old. A window that appears later is all new.
+                // There before the bridge started (shown or hidden): those alerts are old. A window MT5 creates
+                // later is all new.
+                if (firstWindowScan)
+                {
+                    string name;
+                    if (!terminalPids.TryGetValue(w.Pid, out name)) name = "MT5";
+                    Log("Alert window of " + name + " already has " + rows + " earlier alert(s)" + (w.Visible ? "" : " (hidden)") + "; counting from there.");
+                }
                 before = firstWindowScan ? new WindowState { Rows = rows, Text = text } : new WindowState { Rows = 0, Text = null };
             }
             windowStates[w.Window] = new WindowState { Rows = rows, Text = text };
