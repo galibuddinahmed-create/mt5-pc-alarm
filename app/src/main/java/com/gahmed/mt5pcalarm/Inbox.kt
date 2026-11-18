@@ -41,7 +41,7 @@ object Inbox {
             History.add(context, alert, outcome)
             if (outcome.rings) {
                 ringFor = alert
-                ringCount++
+                ringCount += 1 + alert.more
             }
         }
         if (ringFor != null) Ringer.ring(context, ringFor, ringCount)

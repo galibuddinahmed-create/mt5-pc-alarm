@@ -10,17 +10,22 @@ the alerts straight from your PC.
 
 ```
 MT5 on the PC ──► MT5 PC Alarm bridge (PC) ──► ntfy.sh relay ──► MT5 PC Alarm app (phone) ──► ⏰
-  Alert(...)       reads MT5's Experts log,      free, no          stays connected,
+  Alert(...)       sees MT5's Alert window,      free, no          stays connected,
                    locks each alert with         account;          unlocks the alert,
                    your private key              sees only         rings
                                                  locked text
 ```
 
-- **On the PC**, a small background program (the *bridge*) watches the Experts log of **every MT5** on the
-  PC: Fusion Markets, FTMO, LiteFinance, Ultima Markets and City Traders Imperium. Every alert from any
-  indicator, EA or script appears in that log as `Alert: …`. The bridge sends each one to the phone within
-  2–3 seconds. Alerts that pop up together are sent as one message, so they ring once. It starts
-  automatically when you log in to Windows and has no window.
+- **On the PC**, a small background program (the *bridge*) watches **every MT5** on the PC: Fusion Markets,
+  FTMO, LiteFinance, Ultima Markets and City Traders Imperium. It starts automatically when you log in to
+  Windows and has no window. It notices an alert two ways:
+  - **Instantly**, from MT5's **Alert** pop-up window, which it checks 4 times a second. The phone gets
+    the alert about 1 second after it pops up on the PC. If several alerts pop up at the same instant,
+    the phone rings once and shows the newest one with **"+2 more"**. The window only shows the newest
+    message, so the others' text follows about 30 seconds later, listed without ringing again.
+  - **As a backup**, from each MT5's Experts log, where every alert appears as `Alert: …`. MT5 writes
+    that log 25–40 seconds late, so it's only used to fill in the text of "+ more" alerts, and in case the
+    window was ever missed. Then the alert still rings, just later.
 - The alerts travel through **ntfy.sh**, a free public relay. Each one is **encrypted** with a key that only
   your PC and your copy of the app have. The relay can't read them, and nobody else can send fake alerts.
 - **On the phone**, the app stays connected to the relay, like a messaging app. When an alert arrives, it
@@ -134,9 +139,24 @@ Then tap **Done**.
   hours, that MT5 switched off in Settings, or it arrived too late.
 - **It rang but you heard nothing**: the alarm volume is at zero.
 
+## Testing with a real MT5 alert
+
+Real alerts can be hours apart, so there's a test that makes MT5 show alerts on demand. It opens a
+**spare** MT5 (Ultima Markets by default; it must be one that's closed), runs a small script that shows
+one alert, then two at the same instant, and closes that MT5 again. The script doesn't trade. Your phone
+rings once for the first alert, then once for the pair ("+1 more"). About 30 seconds later the second
+alert of the pair is listed without ringing.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\OneDrive\Desktop\mt5-pc-alarm\pc\test\run-test-alerts.ps1"
+```
+
+Add `-Terminal "LiteFinance"` to use a different closed MT5. The desktop shortcut **Test MT5 phone alarm**
+is quicker, but it only tests the link from the bridge to the phone, not MT5 itself.
+
 ## The PC side (`pc/`)
 
-- `MT5PcAlarmBridge.cs`: the bridge, in C#. It's compiled by the C# compiler that comes with Windows, so
+- `MT5PcAlarmBridge.cs` and `AlertWindows.cs`: the bridge, in C#. It's compiled by the C# compiler that comes with Windows, so
   nothing needs installing.
 - `install.ps1`: builds and installs the bridge into `%USERPROFILE%\MT5PcAlarm` and starts it. It
   registers the Windows scheduled task **MT5 PC Alarm bridge**, which starts at log-on and restarts the

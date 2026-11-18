@@ -60,6 +60,24 @@ class LinkTest {
         assertEquals("CADJPY,H1", alert.chart)
         assertEquals("SMA engulf: M5 CADJPY SELL | stoch 96 ✓", alert.text)
         assertFalse(alert.test)
+        assertEquals(0, alert.more)
+        assertFalse(alert.silent)
+    }
+
+    @Test
+    fun parsesInstantAndFollowUpAlerts() {
+        // As bridge 1.2 sends them: instant from MT5's Alert window (no source, "+1 more"), then the
+        // other alert's text from the log, silent.
+        val json = "{\"v\":1,\"type\":\"alerts\",\"sent\":9,\"alerts\":[" +
+            "{\"time\":8,\"terminal\":\"Ultima Markets\",\"source\":\"\",\"text\":\"alert 3\",\"more\":1}," +
+            "{\"time\":8,\"terminal\":\"Ultima Markets\",\"source\":\"MT5PcAlarmTest (EURUSD,H1)\",\"text\":\"alert 2\",\"silent\":true}]}"
+        val (instant, followUp) = (Payload.parse(json) as PcMessage.Alerts).alerts
+        assertEquals(1, instant.more)
+        assertFalse(instant.silent)
+        assertEquals("", instant.program)
+        assertEquals("", instant.chart)
+        assertTrue(followUp.silent)
+        assertEquals("MT5PcAlarmTest", followUp.program)
     }
 
     @Test

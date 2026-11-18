@@ -50,6 +50,15 @@ class AlertRulesTest {
     }
 
     @Test
+    fun followUpDetailsNeverRingAgain() {
+        val followUp = PcAlert(now - 30_000L, "Fusion Markets", "Scanner (EURUSD,M5)", "signal", silent = true)
+        assertEquals(Outcome.WITH_OTHERS, outcome(followUp))
+        assertFalse(Outcome.WITH_OTHERS.rings)
+        val stale = PcAlert(now - 20 * 60_000L, "Fusion Markets", "", "signal", silent = true)
+        assertEquals(Outcome.TOO_OLD, outcome(stale))
+    }
+
+    @Test
     fun pcTestRingsEvenInQuietHoursOrWhenSwitchedOff() {
         assertEquals(Outcome.RANG, outcome(alert(1_000, test = true), alarms = false, quiet = true, muted = true))
         assertEquals(Outcome.TOO_OLD, outcome(alert(20 * 60_000L, test = true)))

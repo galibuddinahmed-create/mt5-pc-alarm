@@ -14,10 +14,14 @@ class PcAlert(
     val time: Long,
     /** Which MT5 it came from, e.g. "Fusion Markets". */
     val terminal: String,
-    /** The program and chart, e.g. "SmaEngulfScanner (CADJPY,H1)". */
+    /** The program and chart, e.g. "SmaEngulfScanner (CADJPY,H1)". Empty for instant alerts (MT5's Alert window doesn't show it). */
     val source: String,
     val text: String,
     val test: Boolean = false,
+    /** Instant alert: how many more alerts fired at the same moment. Their text follows from the log. */
+    val more: Int = 0,
+    /** The text of one of those "more" alerts: list it, but the alarm already rang for it. */
+    val silent: Boolean = false,
 ) {
     /** "SmaEngulfScanner" */
     val program: String
@@ -69,6 +73,8 @@ object Payload {
                         source = a.optString("source"),
                         text = a.optString("text"),
                         test = a.optBoolean("test", false),
+                        more = a.optInt("more", 0).coerceAtLeast(0),
+                        silent = a.optBoolean("silent", false),
                     )
                 }
                 if (alerts.isEmpty()) null else PcMessage.Alerts(sent, alerts)

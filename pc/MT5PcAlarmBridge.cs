@@ -1,8 +1,17 @@
 // MT5 PC Alarm bridge (the Windows side of the MT5 PC Alarm phone app).
 //
-// Watches the Experts log of every MetaTrader 5 terminal on this PC. Every line an indicator, EA or
-// script writes with Alert(...) shows up there as "Alert: ...". Each one is encrypted and sent to the
-// phone app through the free ntfy.sh relay, which the app stays connected to. Every 15 minutes it also
+// Catches every Alert(...) an indicator, EA or script shows in any MetaTrader 5 terminal on this PC, and
+// sends it, encrypted, to the phone app through the free ntfy.sh relay, which the app stays connected to.
+//
+// Two sources:
+// - Instantly, from MT5's "Alert" window (AlertWindows.cs), checked 4 times a second: the number of
+//   rows says how many alerts just fired, the text box gives the newest message.
+// - From each terminal's Experts log ("Alert: ..." lines). MT5 writes it to disk 25-40 seconds late, so
+//   it's the backup: an alert already sent from the window is skipped; one that fired together with
+//   others (whose text the window doesn't show) is sent "silent" so the phone lists it without ringing
+//   again; anything else (the window was missed) is sent normally.
+//
+// Every 15 minutes it also
 // sends a check-in, so the phone can show that the PC is on and which MT5s are open. It checks in at
 // once when an MT5 opens or closes, and says goodbye when the PC goes to sleep, shuts down or logs off.
 //
@@ -30,11 +39,17 @@ using Microsoft.Win32;
 
 static class Bridge
 {
-    const string Version = "1.1";
+    const string Version = "1.2";
     const string Relay = "https://ntfy.sh/";
-    const int PollMs = 1000;
-    // Alerts written within this time of each other go out as one message (one ring).
+    // Alert windows are checked every tick, the log files every LogEveryTicks ticks.
+    const int PollMs = 250;
+    const int LogEveryTicks = 4;
+    // Alerts within this time of each other go out as one message (one ring): short for the instant
+    // window alerts, longer for log lines (MT5 writes those in bursts anyway).
+    const int InstantBatchMs = 500;
     const int BatchWaitMs = 2000;
+    // How long an alert sent from the window waits for its (late) log line before it's forgotten.
+    static readonly TimeSpan MatchLogWithin = TimeSpan.FromMinutes(10);
     const int MaxAlertsPerMessage = 5;
     const int MaxTextLength = 300;
     // The relay refuses bodies over 4096 bytes; the encrypted, base64 form is about 4/3 of this.
@@ -113,11 +128,14 @@ static class Bridge
         bool started = true;
         int failures = 0;
         string lastOpen = null;
+        bool urgent = false;
+        long tick = 0;
         WatchPower();
 
         while (true)
         {
             DateTime now = DateTime.UtcNow;
+            tick++;
             if (now >= nextRescan)
             {
                 Rescan(watchers, saved);
@@ -137,30 +155,52 @@ static class Bridge
                 failures = 0;
             }
 
-            bool moved = false;
-            foreach (var w in watchers.Values)
+            // Instant: MT5's Alert windows.
+            try
             {
-                try
+                List<AlertItem> instant = ScanAlertWindows(watchers.Values);
+                if (instant.Count > 0)
                 {
-                    pending.AddRange(w.Poll());
+                    pending.AddRange(instant);
+                    urgent = true;
                 }
-                catch (Exception e)
-                {
-                    w.ReportError(e);
-                }
-                if (w.Moved) moved = true;
-                w.Moved = false;
             }
-            if (moved) SaveState(watchers.Values);
+            catch (Exception e)
+            {
+                ReportWindowError(e);
+            }
+
+            // Backup: the log files.
+            if (tick % LogEveryTicks == 0)
+            {
+                bool moved = false;
+                var fromLogs = new List<AlertItem>();
+                foreach (var w in watchers.Values)
+                {
+                    try
+                    {
+                        fromLogs.AddRange(w.Poll());
+                    }
+                    catch (Exception e)
+                    {
+                        w.ReportError(e);
+                    }
+                    if (w.Moved) moved = true;
+                    w.Moved = false;
+                }
+                if (moved) SaveState(watchers.Values);
+                pending.AddRange(SkipAlreadySent(fromLogs, now));
+            }
 
             if (pending.Count > 0)
             {
                 if (firstPending == DateTime.MinValue) firstPending = now;
-                if ((now - firstPending).TotalMilliseconds >= BatchWaitMs)
+                if ((now - firstPending).TotalMilliseconds >= (urgent ? InstantBatchMs : BatchWaitMs))
                 {
                     queue.AddRange(AlertMessages(pending));
                     pending.Clear();
                     firstPending = DateTime.MinValue;
+                    urgent = false;
                 }
             }
 
@@ -207,6 +247,153 @@ static class Bridge
 
             Thread.Sleep(PollMs);
         }
+    }
+
+    // ---- Instant alerts from MT5's Alert windows -------------------------------------------------
+
+    class WindowState
+    {
+        public int Rows;
+        public string Text;
+    }
+
+    /// <summary>An alert sent from a window, waiting for its log line (Text null = text unknown).</summary>
+    class SentFromWindow
+    {
+        public string Terminal;
+        public string Text;
+        public DateTime At;
+    }
+
+    static readonly Dictionary<IntPtr, WindowState> windowStates = new Dictionary<IntPtr, WindowState>();
+    static readonly List<SentFromWindow> sentFromWindow = new List<SentFromWindow>();
+    static bool firstWindowScan = true;
+    static Dictionary<uint, string> terminalPids = new Dictionary<uint, string>();
+    static DateTime nextPidScan = DateTime.MinValue;
+    static string lastWindowError;
+
+    static List<AlertItem> ScanAlertWindows(IEnumerable<Watcher> watchers)
+    {
+        var found = new List<AlertItem>();
+        DateTime now = DateTime.UtcNow;
+        if (now >= nextPidScan)
+        {
+            terminalPids = FindTerminalPids(watchers);
+            nextPidScan = now.AddSeconds(2);
+        }
+        if (terminalPids.Count == 0)
+        {
+            firstWindowScan = false;
+            return found;
+        }
+
+        foreach (AlertWindow w in AlertWindows.Find(terminalPids.Keys))
+        {
+            int rows = AlertWindows.RowCount(w.List);
+            if (rows < 0) continue; // MT5 busy: look again next tick
+            string text = (AlertWindows.TextOf(w.Edit) ?? "").Trim();
+            WindowState before;
+            if (!windowStates.TryGetValue(w.Window, out before))
+            {
+                // Open before the bridge started: those alerts are old. A window that appears later is all new.
+                before = firstWindowScan ? new WindowState { Rows = rows, Text = text } : new WindowState { Rows = 0, Text = null };
+            }
+            windowStates[w.Window] = new WindowState { Rows = rows, Text = text };
+
+            int added;
+            if (rows > before.Rows) added = rows - before.Rows;
+            else if (rows < before.Rows) added = rows; // the list was emptied, then refilled
+            else added = text != before.Text && text.Length > 0 ? 1 : 0; // a full list scrolls: only the text changes
+            if (added <= 0) continue;
+
+            string terminal;
+            if (!terminalPids.TryGetValue(w.Pid, out terminal)) terminal = "MT5";
+            found.Add(new AlertItem
+            {
+                Time = now,
+                Terminal = terminal,
+                Source = "",
+                Text = text.Length > 0 ? text : "New MT5 alert – details follow",
+                More = added - 1,
+                Instant = true,
+            });
+            sentFromWindow.Add(new SentFromWindow { Terminal = terminal, Text = text.Length > 0 ? text : null, At = now });
+            for (int i = 1; i < added; i++) sentFromWindow.Add(new SentFromWindow { Terminal = terminal, Text = null, At = now });
+        }
+        firstWindowScan = false;
+
+        foreach (IntPtr gone in windowStates.Keys.Where(h => !AlertWindows.Exists(h)).ToList()) windowStates.Remove(gone);
+        lastWindowError = null;
+        return found;
+    }
+
+    /// <summary>
+    /// Log lines for alerts the window already sent are dropped. A line whose text the window didn't show
+    /// (it fired together with others) goes out silent: the phone already rang for it.
+    /// </summary>
+    static List<AlertItem> SkipAlreadySent(List<AlertItem> fromLogs, DateTime now)
+    {
+        sentFromWindow.RemoveAll(s => now - s.At > MatchLogWithin);
+        var send = new List<AlertItem>();
+        foreach (AlertItem a in fromLogs)
+        {
+            SentFromWindow same = sentFromWindow.FirstOrDefault(s => s.Terminal == a.Terminal && s.Text != null && SameText(s.Text, a.Text));
+            if (same != null)
+            {
+                sentFromWindow.Remove(same);
+                continue;
+            }
+            SentFromWindow unknown = sentFromWindow.FirstOrDefault(s => s.Terminal == a.Terminal && s.Text == null);
+            if (unknown != null)
+            {
+                sentFromWindow.Remove(unknown);
+                a.Silent = true;
+                a.Time = unknown.At; // when the window showed it
+            }
+            send.Add(a);
+        }
+        return send;
+    }
+
+    static bool SameText(string fromWindow, string fromLog)
+    {
+        string w = string.Join(" ", fromWindow.Split((char[])null, StringSplitOptions.RemoveEmptyEntries));
+        string l = string.Join(" ", fromLog.Split((char[])null, StringSplitOptions.RemoveEmptyEntries));
+        if (w == l) return true;
+        // In case one side cuts a very long message short.
+        return w.Length >= 40 && l.Length >= 40 && (l.StartsWith(w, StringComparison.Ordinal) || w.StartsWith(l, StringComparison.Ordinal));
+    }
+
+    /// <summary>Running MT5s (terminal64.exe), each with the name the phone knows it by.</summary>
+    static Dictionary<uint, string> FindTerminalPids(IEnumerable<Watcher> watchers)
+    {
+        var pids = new Dictionary<uint, string>();
+        foreach (var p in Process.GetProcessesByName("terminal64"))
+        {
+            try
+            {
+                string dir = Path.GetDirectoryName(p.MainModule.FileName).TrimEnd('\\');
+                Watcher w = watchers.FirstOrDefault(x => string.Equals(x.InstallDir.TrimEnd('\\'), dir, StringComparison.OrdinalIgnoreCase));
+                pids[(uint)p.Id] = w != null ? w.Name : TerminalName(dir, "000000");
+            }
+            catch (Exception)
+            {
+                pids[(uint)p.Id] = "MT5";
+            }
+            finally
+            {
+                p.Dispose();
+            }
+        }
+        return pids;
+    }
+
+    static void ReportWindowError(Exception e)
+    {
+        string message = e.GetType().Name + ": " + e.Message;
+        if (message == lastWindowError) return;
+        lastWindowError = message;
+        Log("Can't check MT5's Alert windows (" + message + "); alerts still come from the logs, later.");
     }
 
     static void Rescan(Dictionary<string, Watcher> watchers, Dictionary<string, SavedPosition> saved)
@@ -339,7 +526,9 @@ static class Bridge
                 Json = json,
                 Created = DateTime.UtcNow,
                 Count = chunk.Count,
-                Summary = Shorten(chunk[0].Terminal + " - " + chunk[0].Text, 120),
+                Summary = (chunk.Any(a => a.Instant) ? "instant" : chunk.All(a => a.Silent) ? "details from log, no ring" : "from log") +
+                    (chunk.Sum(a => a.More) > 0 ? " (+" + chunk.Sum(a => a.More) + " more)" : "") + ": " +
+                    Shorten(chunk[0].Terminal + " - " + chunk[0].Text, 120),
             });
         }
         return messages;
@@ -351,6 +540,8 @@ static class Bridge
             ",\"terminal\":" + Str(a.Terminal) +
             ",\"source\":" + Str(Shorten(a.Source, 80)) +
             ",\"text\":" + Str(Shorten(a.Text, limit)) +
+            (a.More > 0 ? ",\"more\":" + a.More : "") +
+            (a.Silent ? ",\"silent\":true" : "") +
             (a.Test ? ",\"test\":true" : "") + "}";
     }
 
@@ -624,6 +815,11 @@ class AlertItem
     public string Source;
     public string Text;
     public bool Test;
+    /// <summary>From the Alert window: further alerts that fired at the same moment (their text comes from the log).</summary>
+    public int More;
+    /// <summary>From the log, for an alert the phone already rang for: list it, don't ring again.</summary>
+    public bool Silent;
+    public bool Instant;
 }
 
 /// <summary>
@@ -683,7 +879,14 @@ class Watcher
         }
         if (!string.Equals(newest, CurrentFile, StringComparison.OrdinalIgnoreCase))
         {
-            ReadNew(found); // the rest of the previous day's file
+            try
+            {
+                ReadNew(found); // the rest of the previous day's file
+            }
+            catch (IOException)
+            {
+                // MT5 deletes old logs when it starts; then there's nothing more to read in it.
+            }
             CurrentFile = newest;
             offset = 0;
             pendingByte = -1;
@@ -795,10 +998,24 @@ class Watcher
         if (!message.StartsWith("Alert: ", StringComparison.Ordinal)) return;
         found.Add(new AlertItem
         {
-            Time = DateTime.UtcNow,
+            Time = LoggedAt(parts[2]),
             Terminal = Name,
             Source = parts[3].Trim(),
             Text = message.Substring(7).Trim(),
         });
+    }
+
+    /// <summary>When MT5 logged the line: the log file's date (yyyymmdd.log) and the line's "HH:mm:ss.fff", PC time.</summary>
+    DateTime LoggedAt(string clock)
+    {
+        DateTime now = DateTime.UtcNow;
+        DateTime local;
+        if (CurrentFile == null || !DateTime.TryParseExact(CurrentFile.Substring(0, 8) + " " + clock.Trim(), "yyyyMMdd HH:mm:ss.fff",
+                CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out local))
+        {
+            return now;
+        }
+        DateTime utc = local.ToUniversalTime();
+        return utc > now ? now : utc;
     }
 }

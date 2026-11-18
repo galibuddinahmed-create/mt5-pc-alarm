@@ -10,6 +10,7 @@ enum class Outcome(val label: String, val rings: Boolean) {
     QUIET("🌙 Quiet hours – didn't ring", false),
     OFF("🔕 Alarms switched off – didn't ring", false),
     MUTED("🔕 This MT5 is switched off in Settings – didn't ring", false),
+    WITH_OTHERS("↳ Fired at the same moment as an alert below (its “+ more”) – no extra ring", false),
 }
 
 /** The rules for when an alert rings, kept free of Android so they can be unit-tested. */
@@ -33,6 +34,7 @@ object AlertRules {
         val age = now - alert.time
         return when {
             age > MAX_AGE_MS || alert.time < linkedSince - 60_000L -> Outcome.TOO_OLD
+            alert.silent -> Outcome.WITH_OTHERS
             alert.test -> if (age > LATE_MS) Outcome.LATE else Outcome.RANG
             !alarmsEnabled -> Outcome.OFF
             muted -> Outcome.MUTED

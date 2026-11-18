@@ -20,10 +20,18 @@ The owner is a non-coder on a Xiaomi phone: explain manual steps plainly, Xiaomi
 
 ## How it fits together
 
-- Bridge: finds MT5 data folders (`%APPDATA%\MetaQuotes\Terminal\*\origin.txt` + `MQL5`), tails each
-  newest `MQL5\Logs\yyyymmdd.log` (UTF-16LE; MT5 writes immediately, but Explorer's size/date lag) from
-  its end, picks lines whose 5th tab field starts with `Alert: `, batches alerts within 2 s (≤5 per
-  message), seals them and POSTs to `https://ntfy.sh/<topic>` with `Firebase: no`. Heartbeat on start,
+- Bridge (1.2), 250 ms loop. **Instant path** (`AlertWindows.cs`): EnumWindows for visible `#32770`
+  "Alert" dialogs of terminal64.exe processes; per window handle tracks LVM_GETITEMCOUNT of its
+  SysListView32 and WM_GETTEXT of its Edit (= newest message). Row increase k → one alert with the Edit
+  text and `more` = k−1 (source empty); windows open at start-up are a baseline. MT5's list cells can't
+  be read (LVM_GETITEMTEXT returns 0 – owner-drawn), so only count + newest text. Batched 500 ms.
+  **Log path** (every 4th tick): finds MT5 data folders (`%APPDATA%\MetaQuotes\Terminal\*\origin.txt` +
+  `MQL5`), tails each newest `MQL5\Logs\yyyymmdd.log` (UTF-16LE) from its end, picks lines whose 5th tab
+  field starts with `Alert: `. **MT5 buffers this log: lines reach disk 25–40 s after the alert**
+  (measured 2026-11-18). `SkipAlreadySent` drops log alerts matching a window-sent text (same terminal,
+  ≤10 min), sends those matching a text-unknown "+more" slot as `silent` (window time), and sends the
+  rest normally (window missed). MT5 deletes old logs at start-up: a vanished previous file is skipped.
+  Alerts are sealed and POSTed to `https://ntfy.sh/<topic>` with `Firebase: no`. Heartbeat on start,
   every 15 min and when the set of open terminal64.exe changes (checked each minute), with
   `state` "on"; a goodbye heartbeat (`sleep`/`shutdown`/`logoff`, 3 s timeout) from SystemEvents
   PowerModeChanged/SessionEnding, and an immediate one after resume. Resumes from `state.txt` if the last run
@@ -47,5 +55,10 @@ The owner is a non-coder on a Xiaomi phone: explain manual steps plainly, Xiaomi
 ## Decisions (owner's choices / defaults)
 
 - Rings 24/7: quiet hours exist but default off. Rings "until stopped", 5-minute default cut-off.
-- Every MT5 on the PC rings; per-MT5 switches in Settings. Only `Alert(...)` lines – not Print, not
-  MT5's built-in price alerts (Toolbox → Alerts), not MT4.
+- Every MT5 on the PC rings; per-MT5 switches in Settings. Only `Alert(...)` – not Print, not MT4.
+  MT5's built-in price alerts (Toolbox → Alerts) with action "Alert" probably show in the same Alert
+  window and would now ring too (instant path only; not verified).
+- Testing: `pc/test/run-test-alerts.ps1 [-Terminal X]` opens a closed spare MT5 (default Ultima Markets)
+  with `/config` [StartUp] Script=MT5PcAlarmTest (1 alert, then 2 at once), then closes it. Run the
+  bridge from a scratch folder with its own link.txt (a throwaway topic) to keep the phone out of it;
+  the installed bridge must be stopped first (single-instance mutex).

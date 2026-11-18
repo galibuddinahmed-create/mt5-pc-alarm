@@ -63,7 +63,8 @@ object Notifier {
         val title = "⏰ " + when {
             alert.test -> "Test alarm"
             alert.chart.isNotEmpty() -> "${alert.program} · ${alert.chart}"
-            else -> alert.program.ifEmpty { "MT5 alert" }
+            alert.program.isNotEmpty() -> alert.program
+            else -> "MT5 alert"
         }
         val text = alert.text.ifEmpty { "New MT5 alert" }
         val builder = Notification.Builder(context, CHANNEL_ALARMS)
@@ -90,8 +91,9 @@ object Notifier {
     fun linkContent(context: Context): LinkContent {
         val report = Health.report(context)
         val last = History.entries(context).firstOrNull()?.let {
-            "Last alert: ${Times.stamp(context, it.time)} · ${it.terminal} · ${it.source.substringBefore(" (")} – " +
-                if (it.outcome.rings) "rang" else "didn't ring"
+            "Last alert: " + listOf(Times.stamp(context, it.time), it.terminal, it.source.substringBefore(" (").trim())
+                .filter { part -> part.isNotEmpty() }.joinToString(" · ") +
+                " – " + if (it.outcome.rings) "rang" else "didn't ring"
         }
         val details = (report.checks.map { it.line } + listOfNotNull(last)).joinToString("\n")
         return LinkContent(report.level, report.title, report.summary, details)

@@ -1,6 +1,6 @@
 # Installs (or updates) the MT5 PC Alarm bridge for the current Windows user.
 #
-# - Builds MT5PcAlarmBridge.exe from MT5PcAlarmBridge.cs with the C# compiler that comes with Windows.
+# - Builds MT5PcAlarmBridge.exe from MT5PcAlarmBridge.cs and AlertWindows.cs with the C# compiler that comes with Windows.
 # - Puts it in %USERPROFILE%\MT5PcAlarm (not AppData: files a packaged app such as the Claude app
 #   creates under AppData go to its private copy, which Task Scheduler can't see).
 # - Creates link.txt there the first time: the private relay topic and encryption key. The phone app
@@ -27,7 +27,8 @@ Get-Process MT5PcAlarmBridge -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep -Seconds 1
 
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-& $csc /nologo /codepage:65001 /target:winexe /platform:anycpu /optimize+ "/out:$exe" (Join-Path $PSScriptRoot 'MT5PcAlarmBridge.cs')
+& $csc /nologo /codepage:65001 /target:winexe /platform:anycpu /optimize+ "/out:$exe" `
+    (Join-Path $PSScriptRoot 'MT5PcAlarmBridge.cs') (Join-Path $PSScriptRoot 'AlertWindows.cs')
 if ($LASTEXITCODE -ne 0) { throw "Couldn't build the bridge (csc exit code $LASTEXITCODE)." }
 
 if (-not (Test-Path $link)) {

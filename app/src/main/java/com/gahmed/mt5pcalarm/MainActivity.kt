@@ -130,7 +130,8 @@ class MainActivity : Activity() {
                 visibility = if (entry.text.isEmpty()) View.GONE else View.VISIBLE
             }
             val outcome = TextView(this).apply {
-                text = entry.outcome.label
+                text = (if (entry.more > 0) "+${entry.more} more at the same moment, listed above\n" else "") +
+                    entry.outcome.label
                 textSize = 13f
                 alpha = 0.75f
             }

@@ -16,6 +16,8 @@ object History {
         val text: String,
         val test: Boolean,
         val outcome: Outcome,
+        /** Further alerts that fired at the same moment (listed separately when their text arrives). */
+        val more: Int,
     )
 
     fun add(context: Context, alert: PcAlert, outcome: Outcome) {
@@ -29,6 +31,7 @@ object History {
                 .put("source", alert.source)
                 .put("text", alert.text)
                 .put("test", alert.test)
+                .put("more", alert.more)
                 .put("outcome", outcome.name)
         )
         for (i in 0 until minOf(old.length(), MAX_ENTRIES - 1)) entries.put(old.get(i))
@@ -45,6 +48,7 @@ object History {
                 source = o.optString("source"),
                 text = o.optString("text"),
                 test = o.optBoolean("test"),
+                more = o.optInt("more"),
                 outcome = Outcome.entries.firstOrNull { it.name == o.optString("outcome") } ?: Outcome.RANG,
             )
         }
