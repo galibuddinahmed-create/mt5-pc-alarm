@@ -55,66 +55,6 @@ fun Activity.ringTestAlarm() {
     toast("Test alarm ringing – press “Stop alarm” to silence it.")
 }
 
-/** Plain-language lines about the connection and the PC, for the main screen and the permanent notification. */
-object Status {
-
-    /** The PC checks in every 30 minutes; after this long without one it's probably off or asleep. */
-    const val PC_QUIET_MS = 65 * 60_000L
-
-    /** Main-screen status line, and whether all is well. */
-    fun connection(context: Context): Pair<String, Boolean> {
-        val prefs = Prefs(context)
-        return when {
-            !Link.isConfigured ->
-                "❌ This copy of the app was built without the link to your PC, so it can't receive alerts." to false
-            Relay.state == Relay.State.CONNECTED && !prefs.alarmsEnabled ->
-                "🔕 Alarms are switched off. Alerts are listed below, but nothing rings." to false
-            Relay.state == Relay.State.CONNECTED ->
-                "✅ Ready – an MT5 alert on your PC rings this phone." to true
-            !Relay.hasInternet(context) ->
-                "📵 This phone has no internet. It reconnects by itself, and alerts sent meanwhile still arrive (up to 12 hours)." to false
-            else -> "⏳ Connecting…" to false
-        }
-    }
-
-    /** "💻 PC checked in 10:42 (5 min ago). MT5 open: Fusion Markets, FTMO Global Markets" */
-    fun pcLong(context: Context): String {
-        val prefs = Prefs(context)
-        val seen = prefs.pcLastSeen
-        if (seen == 0L) {
-            return "💻 Not heard from your PC yet. It checks in when it starts and every 30 minutes, " +
-                "so make sure it's on and logged in."
-        }
-        val ago = System.currentTimeMillis() - seen
-        if (ago > PC_QUIET_MS) {
-            return "💻 Your PC last checked in ${Times.stamp(context, seen)}. It may be off or asleep – " +
-                "alerts only come while it's on."
-        }
-        val open = prefs.pcTerminals.filter { it.open }.map { it.name }
-        val mt5 = if (open.isEmpty()) "No MT5 is open on it." else "MT5 open: ${open.joinToString(", ")}."
-        return "💻 Your PC checked in ${Times.stamp(context, seen)} (${minutesAgo(ago)}). $mt5"
-    }
-
-    fun pcShort(context: Context): String {
-        val prefs = Prefs(context)
-        val seen = prefs.pcLastSeen
-        if (seen == 0L) return "Not heard from your PC yet"
-        if (System.currentTimeMillis() - seen > PC_QUIET_MS) return "PC last checked in ${Times.stamp(context, seen)}"
-        val open = prefs.pcTerminals.filter { it.open }.map { it.name }
-        return "PC checked in ${Times.stamp(context, seen)} · " +
-            if (open.isEmpty()) "no MT5 open" else open.joinToString(", ")
-    }
-
-    private fun minutesAgo(ms: Long): String {
-        val minutes = (ms / 60_000L).coerceAtLeast(0)
-        return when (minutes) {
-            0L -> "just now"
-            1L -> "1 minute ago"
-            else -> "$minutes minutes ago"
-        }
-    }
-}
-
 object Times {
 
     private fun clockPattern(context: Context) =

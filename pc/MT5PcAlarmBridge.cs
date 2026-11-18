@@ -2,8 +2,9 @@
 //
 // Watches the Experts log of every MetaTrader 5 terminal on this PC. Every line an indicator, EA or
 // script writes with Alert(...) shows up there as "Alert: ...". Each one is encrypted and sent to the
-// phone app through the free ntfy.sh relay, which the app stays connected to. Every 30 minutes it also
-// sends a check-in, so the phone can show that the PC is on and which MT5s are open.
+// phone app through the free ntfy.sh relay, which the app stays connected to. Every 15 minutes it also
+// sends a check-in, so the phone can show that the PC is on and which MT5s are open. It checks in at
+// once when an MT5 opens or closes, and says goodbye when the PC goes to sleep, shuts down or logs off.
 //
 // install.ps1 compiles this with the C# compiler that comes with Windows (.NET Framework 4, C# 5 –
 // no string interpolation or ?.) and starts it at log-on from Task Scheduler. No window; it writes
@@ -25,10 +26,11 @@ using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
+using Microsoft.Win32;
 
 static class Bridge
 {
-    const string Version = "1.0";
+    const string Version = "1.1";
     const string Relay = "https://ntfy.sh/";
     const int PollMs = 1000;
     // Alerts written within this time of each other go out as one message (one ring).
@@ -37,7 +39,7 @@ static class Bridge
     const int MaxTextLength = 300;
     // The relay refuses bodies over 4096 bytes; the encrypted, base64 form is about 4/3 of this.
     const int MaxPlainBytes = 2800;
-    static readonly TimeSpan HeartbeatEvery = TimeSpan.FromMinutes(30);
+    static readonly TimeSpan HeartbeatEvery = TimeSpan.FromMinutes(15);
     static readonly TimeSpan RescanEvery = TimeSpan.FromMinutes(1);
     // After a restart, carry on where the last run stopped if that was this recent; otherwise start
     // at the end of the logs, so old alerts don't ring.
@@ -48,6 +50,10 @@ static class Bridge
     static string dir, logFile, stateFile, linkFile;
     static string topic;
     static byte[] encKey, macKey;
+    // Set when Windows wakes from sleep: check in straight away.
+    static volatile bool resumed;
+    // The terminals being watched, for the goodbye message (sent from Windows' event thread).
+    static volatile List<Watcher> watcherSnapshot = new List<Watcher>();
 
     static int Main(string[] args)
     {
@@ -106,6 +112,8 @@ static class Bridge
         DateTime nextSend = DateTime.MinValue;
         bool started = true;
         int failures = 0;
+        string lastOpen = null;
+        WatchPower();
 
         while (true)
         {
@@ -113,7 +121,20 @@ static class Bridge
             if (now >= nextRescan)
             {
                 Rescan(watchers, saved);
+                watcherSnapshot = watchers.Values.ToList();
                 nextRescan = now + RescanEvery;
+                // An MT5 opened or closed: tell the phone now rather than at the next check-in.
+                string open = string.Join("|", OpenNames(watchers.Values));
+                if (lastOpen != null && open != lastOpen) nextHeartbeat = now;
+                lastOpen = open;
+            }
+            if (resumed)
+            {
+                resumed = false;
+                Log("Windows woke up.");
+                nextHeartbeat = now;
+                nextSend = now;
+                failures = 0;
             }
 
             bool moved = false;
@@ -146,7 +167,7 @@ static class Bridge
             if (now >= nextHeartbeat)
             {
                 queue.RemoveAll(o => o.Kind == "heartbeat"); // only the newest check-in matters
-                queue.Add(Heartbeat(watchers.Values, started));
+                queue.Add(Heartbeat(watchers.Values, started, "on"));
                 started = false;
                 nextHeartbeat = now + HeartbeatEvery;
             }
@@ -230,6 +251,50 @@ static class Bridge
         return name.Length > 0 ? name : "MT5 " + id.Substring(0, 6);
     }
 
+    static List<string> OpenNames(IEnumerable<Watcher> watchers)
+    {
+        HashSet<string> open = OpenInstallDirs();
+        return watchers.Where(w => open.Contains(w.InstallDir.TrimEnd('\\'))).Select(w => w.Name).OrderBy(n => n).ToList();
+    }
+
+    /// <summary>
+    /// Tells the phone straight away when the PC goes to sleep, shuts down or logs off, so it can show that
+    /// instead of waiting for missed check-ins. Windows only allows a moment for this, so it's best effort.
+    /// </summary>
+    static void WatchPower()
+    {
+        try
+        {
+            SystemEvents.PowerModeChanged += (sender, e) =>
+            {
+                if (e.Mode == PowerModes.Suspend) SayGoodbye("sleep");
+                else if (e.Mode == PowerModes.Resume) resumed = true;
+            };
+            SystemEvents.SessionEnding += (sender, e) =>
+                SayGoodbye(e.Reason == SessionEndReasons.Logoff ? "logoff" : "shutdown");
+        }
+        catch (Exception e)
+        {
+            Log("Can't watch for sleep/shutdown (" + e.Message + "); the phone notices from missed check-ins instead.");
+        }
+    }
+
+    static void SayGoodbye(string state)
+    {
+        try
+        {
+            Outgoing goodbye = Heartbeat(watcherSnapshot, false, state);
+            string error;
+            int status;
+            bool ok = Post(Seal(goodbye.Json), out error, out status, 3000);
+            Log(ok ? "Told the phone: " + state + "." : "Couldn't tell the phone about " + state + ": " + error);
+        }
+        catch (Exception e)
+        {
+            Log("Goodbye failed: " + e.Message);
+        }
+    }
+
     static HashSet<string> OpenInstallDirs()
     {
         var open = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -289,14 +354,15 @@ static class Bridge
             (a.Test ? ",\"test\":true" : "") + "}";
     }
 
-    static Outgoing Heartbeat(IEnumerable<Watcher> watchers, bool started)
+    /// <summary>state: "on", or why the PC is going away: "sleep", "shutdown" or "logoff".</summary>
+    static Outgoing Heartbeat(IEnumerable<Watcher> watchers, bool started, string state)
     {
         HashSet<string> open = OpenInstallDirs();
         var terminals = watchers.OrderBy(w => w.Name).Select(w =>
             "{\"name\":" + Str(w.Name) + ",\"open\":" + (open.Contains(w.InstallDir.TrimEnd('\\')) ? "true" : "false") + "}");
         string json = "{\"v\":1,\"type\":\"heartbeat\",\"sent\":" + Ms(DateTime.UtcNow) +
             ",\"bridge\":" + Str(Version) + ",\"started\":" + (started ? "true" : "false") +
-            ",\"terminals\":[" + string.Join(",", terminals) + "]}";
+            ",\"state\":" + Str(state) + ",\"terminals\":[" + string.Join(",", terminals) + "]}";
         return new Outgoing { Kind = "heartbeat", Json = json, Created = DateTime.UtcNow, Count = 0, Summary = "" };
     }
 
@@ -320,14 +386,19 @@ static class Bridge
 
     static bool Post(string body, out string error, out int status)
     {
+        return Post(body, out error, out status, 15000);
+    }
+
+    static bool Post(string body, out string error, out int status, int timeoutMs)
+    {
         error = null;
         status = 0;
         try
         {
             var request = (HttpWebRequest)WebRequest.Create(Relay + topic);
             request.Method = "POST";
-            request.Timeout = 15000;
-            request.ReadWriteTimeout = 15000;
+            request.Timeout = timeoutMs;
+            request.ReadWriteTimeout = timeoutMs;
             request.ContentType = "text/plain";
             request.UserAgent = "MT5PcAlarmBridge/" + Version;
             request.Headers["Firebase"] = "no"; // only our app listens; don't forward it anywhere else

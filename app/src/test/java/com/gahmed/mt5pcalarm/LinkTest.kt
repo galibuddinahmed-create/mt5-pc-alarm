@@ -68,8 +68,14 @@ class LinkTest {
             "\"terminals\":[{\"name\":\"FTMO Global Markets\",\"open\":false},{\"name\":\"Fusion Markets\",\"open\":true}]}"
         val message = Payload.parse(json) as PcMessage.Heartbeat
         assertTrue(message.started)
+        assertEquals("on", message.state) // bridge 1.0 didn't send a state
         assertEquals(listOf("FTMO Global Markets", "Fusion Markets"), message.terminals.map { it.name })
         assertEquals(listOf(false, true), message.terminals.map { it.open })
+
+        val goodbye = Payload.parse(
+            "{\"v\":1,\"type\":\"heartbeat\",\"sent\":6,\"bridge\":\"1.1\",\"started\":false,\"state\":\"sleep\",\"terminals\":[]}"
+        ) as PcMessage.Heartbeat
+        assertEquals("sleep", goodbye.state)
     }
 
     @Test

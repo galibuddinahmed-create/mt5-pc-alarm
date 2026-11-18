@@ -32,8 +32,9 @@ object Notifier {
             }
         )
         nm.createNotificationChannel(
-            NotificationChannel(CHANNEL_LINK, "Connection to your PC", NotificationManager.IMPORTANCE_LOW).apply {
-                description = "The small permanent notification that keeps the connection to your PC open"
+            NotificationChannel(CHANNEL_LINK, "Status", NotificationManager.IMPORTANCE_LOW).apply {
+                description = "The permanent notification showing whether the app is connected and ready to ring. " +
+                    "It also keeps the connection to your PC open."
                 setShowBadge(false)
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             }
@@ -83,23 +84,38 @@ object Notifier {
         return builder.build()
     }
 
-    /** The always-on notification of [LinkService]. */
-    fun link(context: Context): Notification {
-        val prefs = Prefs(context)
-        val title = when {
-            !Link.isConfigured -> "Not linked to a PC"
-            Relay.state == Relay.State.CONNECTED ->
-                if (prefs.alarmsEnabled) "Waiting for MT5 alerts from your PC" else "Connected – alarms are switched off"
-            !Relay.hasInternet(context) -> "No internet – will reconnect"
-            else -> "Connecting…"
+    /** What the permanent status notification shows. Equal content means there's nothing to update. */
+    data class LinkContent(val level: Health.Level, val title: String, val text: String, val details: String)
+
+    fun linkContent(context: Context): LinkContent {
+        val report = Health.report(context)
+        val last = History.entries(context).firstOrNull()?.let {
+            "Last alert: ${Times.stamp(context, it.time)} · ${it.terminal} · ${it.source.substringBefore(" (")} – " +
+                if (it.outcome.rings) "rang" else "didn't ring"
+        }
+        val details = (report.checks.map { it.line } + listOfNotNull(last)).joinToString("\n")
+        return LinkContent(report.level, report.title, report.summary, details)
+    }
+
+    /**
+     * The permanent status notification of [LinkService]: the title says whether the app is ready to ring,
+     * the text the most important detail, and pulling it down shows the whole checklist.
+     */
+    fun link(context: Context, content: LinkContent = linkContent(context)): Notification {
+        val color = when (content.level) {
+            Health.Level.OK -> R.color.status_ok
+            Health.Level.WARN -> R.color.status_warn
+            Health.Level.BAD -> R.color.problem
         }
         return Notification.Builder(context, CHANNEL_LINK)
-            .setSmallIcon(R.drawable.ic_stat_alarm)
-            .setColor(context.getColor(R.color.brand))
-            .setContentTitle(title)
-            .setContentText(Status.pcShort(context))
+            .setSmallIcon(if (content.level == Health.Level.OK) R.drawable.ic_stat_alarm else R.drawable.ic_stat_warning)
+            .setColor(context.getColor(color))
+            .setContentTitle(content.title)
+            .setContentText(content.text)
+            .setStyle(Notification.BigTextStyle().bigText(content.details))
             .setShowWhen(false)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
             .setCategory(Notification.CATEGORY_SERVICE)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setContentIntent(openAppIntent(context))

@@ -2,6 +2,8 @@
 <resources>
     <color name="brand">#1565C0</color>
     <color name="problem">#C62828</color>
+    <color name="status_ok">#2E7D32</color>
+    <color name="status_warn">#EF6C00</color>
     <color name="background">#FAFAFA</color>
     <color name="background_night">#121212</color>
 </resources>

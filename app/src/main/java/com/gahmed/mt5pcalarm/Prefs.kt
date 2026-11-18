@@ -72,6 +72,11 @@ class Prefs(context: Context) {
         get() = sp.getLong(K_PC_LAST_SEEN, 0L)
         set(value) = sp.edit().putLong(K_PC_LAST_SEEN, value).apply()
 
+    /** "on", or what the PC said when it went away: "sleep", "shutdown" or "logoff". */
+    var pcState: String
+        get() = sp.getString(K_PC_STATE, null) ?: "on"
+        set(value) = sp.edit().putString(K_PC_STATE, value).apply()
+
     /** The MT5s in the PC's last check-in, and whether each was open. */
     var pcTerminals: List<TerminalState>
         get() = try {
@@ -132,6 +137,7 @@ class Prefs(context: Context) {
         private const val K_MUTED = "muted_terminals"
         private const val K_PC_LAST_SEEN = "pc_last_seen"
         private const val K_PC_TERMINALS = "pc_terminals"
+        private const val K_PC_STATE = "pc_state"
         private const val K_LINKED_SINCE = "linked_since"
         private const val K_LAST_MESSAGE_TIME = "last_message_time"
         private const val K_SEEN_IDS = "seen_ids"

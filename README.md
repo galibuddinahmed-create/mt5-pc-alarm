@@ -23,8 +23,8 @@ MT5 on the PC ──► MT5 PC Alarm bridge (PC) ──► ntfy.sh relay ──�
   automatically when you log in to Windows and has no window.
 - The alerts travel through **ntfy.sh**, a free public relay. Each one is **encrypted** with a key that only
   your PC and your copy of the app have. The relay can't read them, and nobody else can send fake alerts.
-- **On the phone**, the app stays connected to the relay, like a messaging app. It shows a small permanent
-  notification so Android doesn't put it to sleep. When an alert arrives, it rings your alarm sound at
+- **On the phone**, the app stays connected to the relay, like a messaging app. When an alert arrives, it
+  rings your alarm sound at
   alarm volume, even on silent, and vibrates. It keeps ringing until you:
   - tap **Stop alarm** on the notification, or
   - swipe the notification away, or
@@ -35,13 +35,47 @@ MT5 on the PC ──► MT5 PC Alarm bridge (PC) ──► ntfy.sh relay ──�
 - It rings **day and night**. Quiet hours are in Settings if you want them, but they're off.
 - **If the phone was offline** (no signal, flight mode), alerts sent meanwhile arrive when it reconnects.
   The relay keeps them for 12 hours. Alerts up to 15 minutes old still ring. Older ones are only listed.
-- The main screen shows the last alerts and whether each one rang. It also shows when your PC last
-  **checked in** (every 30 minutes) and which MT5s are open on it. Settings has a switch for each MT5.
+- The main screen shows the last alerts and whether each one rang. Settings has a switch for each MT5.
 - Every 10 minutes the app checks its own connection, even while the phone sleeps. If it can't connect
   although the phone has internet, you get a **Problem** notification.
 
 Alerts only come while the PC is on, logged in and online. If the PC sleeps, nothing comes until it
 wakes.
+
+## The status notification: is it ready to ring?
+
+The app keeps one permanent notification, which also keeps Android from putting it to sleep. Its title
+tells you at a glance whether an MT5 alert would ring right now. The status-bar icon is a bell when all is
+well and a ⚠ triangle when something needs a look.
+
+| Title | Meaning |
+|---|---|
+| ✅ Ready – MT5 alerts will ring | Connected, PC on, an MT5 open, alarm can sound. |
+| ✅ Ready – 1 warning | Ready, but something may stop it later (e.g. battery optimisation is on). |
+| ⚠️ Phone ready – PC asleep / PC shut down / logged off on PC | The PC said goodbye. Nothing can come until it's back. |
+| ⚠️ Phone ready – PC offline? | The PC hasn't checked in for over 35 minutes. |
+| ⚠️ Phone ready – no MT5 open | The PC is on, but no MT5 is running on it. |
+| 🌙 Quiet hours until 07:00 | Alerts are listed but don't ring (only if you switched quiet hours on). |
+| ❌ Won't ring – alarms switched off / alarm volume is 0 / Do Not Disturb | An alert would arrive but stay silent. |
+| ⏳ Connecting – not ready yet | Reconnecting, normally for a few seconds. |
+| ❌ Not connected – no internet | The phone is offline. Alerts sent meanwhile arrive later (up to 12 hours). |
+
+Pull the notification down to see the whole checklist and your last alert, for example:
+
+```
+✅ Connected – listening for your PC
+✅ PC on – checked in 10:42
+✅ MT5 open: Fusion Markets
+✅ Alarm ready – alarm volume 5 of 7
+Last alert: 10:35 · Fusion Markets · SmaEngulfScanner – rang
+```
+
+The main screen shows the same checklist, with what to do about anything that isn't ✅. The status updates
+every minute, as soon as you turn the screen on, and when the volume or Do Not Disturb changes.
+
+The PC checks in every 15 minutes and straight away when an MT5 opens or closes. When the PC goes to
+sleep, shuts down or you log off, it tells the phone just before. If that last message can't get out in
+time, the phone shows "PC offline?" after 35 minutes without a check-in.
 
 ## Getting the APK (the app file)
 
@@ -114,5 +148,6 @@ Then tap **Done**.
   GitHub secrets `LINK_TOPIC` and `LINK_KEY`. If you ever make a new link, update those secrets and install
   the newly built app.
 
-The relay's free tier allows 250 messages a day from your PC. Check-ins use 48 a day, and alerts that pop
-up together count as one. That leaves room for about 200 alert bursts a day.
+The relay's free tier allows 250 messages a day from your PC. Check-ins use about 100 a day, and alerts
+that pop up together count as one. That leaves room for about 140 alert bursts a day. Your busiest day so
+far had 27 alerts.

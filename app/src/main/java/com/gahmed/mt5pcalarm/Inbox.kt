@@ -7,14 +7,21 @@ object Inbox {
 
     fun handle(context: Context, message: PcMessage, relayTime: Long) {
         val prefs = Prefs(context)
-        // The PC was on when it sent this.
-        if (relayTime > prefs.pcLastSeen) prefs.pcLastSeen = relayTime
+        // Catching up after a reconnect brings older messages first; only the newest says how the PC is now.
+        val newest = relayTime >= prefs.pcLastSeen
+        if (newest) prefs.pcLastSeen = relayTime
         when (message) {
             is PcMessage.Heartbeat -> {
-                prefs.pcTerminals = message.terminals
                 prefs.addKnownTerminals(message.terminals.map { it.name })
+                if (newest) {
+                    prefs.pcTerminals = message.terminals
+                    prefs.pcState = message.state
+                }
             }
-            is PcMessage.Alerts -> handleAlerts(context, prefs, message.alerts)
+            is PcMessage.Alerts -> {
+                if (newest) prefs.pcState = "on"
+                handleAlerts(context, prefs, message.alerts)
+            }
         }
         Events.changed()
     }
@@ -26,6 +33,8 @@ object Inbox {
         var ringFor: PcAlert? = null
         var ringCount = 0
         for (alert in alerts) {
+            // From before the app was first connected (e.g. while it was being installed): not news.
+            if (alert.time < prefs.linkedSince - 60_000L) continue
             val outcome = AlertRules.outcome(
                 alert, now, prefs.linkedSince, prefs.alarmsEnabled, quiet, prefs.isMuted(alert.terminal),
             )

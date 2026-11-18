@@ -1,0 +1,93 @@
+package com.gahmed.mt5pcalarm
+
+import com.gahmed.mt5pcalarm.Health.Connection
+import com.gahmed.mt5pcalarm.Health.Level
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class HealthTest {
+
+    private val now = 1_800_000_000_000L
+
+    private fun facts(
+        connection: Connection = Connection.CONNECTED,
+        alarmsEnabled: Boolean = true,
+        quietUntil: String? = null,
+        alarmVolume: Int = 5,
+        dnd: Boolean = false,
+        popup: Boolean = true,
+        battery: Boolean = true,
+        pcAgoMs: Long? = 5 * 60_000L,
+        pcState: String = "on",
+        open: List<String> = listOf("Fusion Markets"),
+        muted: Set<String> = emptySet(),
+    ) = Health.Facts(
+        connection, alarmsEnabled, quietUntil, alarmVolume, 7, dnd, popup, battery,
+        pcLastSeen = if (pcAgoMs == null) 0L else now - pcAgoMs,
+        pcState = pcState, openTerminals = open, mutedTerminals = muted, now = now, stamp = { "10:42" },
+    )
+
+    @Test
+    fun allGoodIsReady() {
+        val report = Health.evaluate(facts())
+        assertEquals(Level.OK, report.level)
+        assertEquals("✅ Ready – MT5 alerts will ring", report.title)
+        assertEquals("PC on – checked in 10:42 · MT5 open: Fusion Markets", report.summary)
+        assertTrue(report.checks.all { it.level == Level.OK })
+        assertTrue(report.hints.isEmpty())
+    }
+
+    @Test
+    fun noConnectionComesFirst() {
+        val report = Health.evaluate(facts(connection = Connection.NO_INTERNET, alarmsEnabled = false, pcAgoMs = null))
+        assertEquals(Level.BAD, report.level)
+        assertEquals("❌ Not connected – no internet", report.title)
+        assertEquals("No internet on this phone", report.summary)
+        assertEquals("⏳ Connecting – not ready yet", Health.evaluate(facts(connection = Connection.CONNECTING)).title)
+        assertEquals("⏳ Connecting – not ready yet", Health.evaluate(facts(connection = Connection.CHECKING)).title)
+        assertEquals("❌ Not connected", Health.evaluate(facts(connection = Connection.STOPPED)).title)
+    }
+
+    @Test
+    fun alarmThatCantSound() {
+        assertEquals("❌ Won't ring – alarms switched off", Health.evaluate(facts(alarmsEnabled = false)).title)
+        assertEquals("❌ Won't ring – alarm volume is 0", Health.evaluate(facts(alarmVolume = 0)).title)
+        assertEquals("❌ Won't ring – Do Not Disturb", Health.evaluate(facts(dnd = true)).title)
+        val quiet = Health.evaluate(facts(quietUntil = "07:00"))
+        assertEquals(Level.WARN, quiet.level)
+        assertEquals("🌙 Quiet hours until 07:00", quiet.title)
+    }
+
+    @Test
+    fun pcStates() {
+        assertEquals("⚠️ Phone ready – waiting for your PC", Health.evaluate(facts(pcAgoMs = null)).title)
+        assertEquals("⚠️ Phone ready – PC asleep", Health.evaluate(facts(pcState = "sleep")).title)
+        assertEquals("⚠️ Phone ready – PC shut down", Health.evaluate(facts(pcState = "shutdown")).title)
+        assertEquals("⚠️ Phone ready – logged off on PC", Health.evaluate(facts(pcState = "logoff")).title)
+        val quiet = Health.evaluate(facts(pcAgoMs = 40 * 60_000L))
+        assertEquals("⚠️ Phone ready – PC offline?", quiet.title)
+        assertEquals("PC: no check-in since 10:42 – off, asleep or offline?", quiet.summary)
+        // A PC that's away says nothing about its MT5s.
+        assertTrue(quiet.checks.none { it.text.startsWith("MT5") || it.text.startsWith("No MT5") })
+    }
+
+    @Test
+    fun mt5State() {
+        assertEquals("⚠️ Phone ready – no MT5 open", Health.evaluate(facts(open = emptyList())).title)
+        assertEquals(
+            "⚠️ Phone ready – MT5 switched off",
+            Health.evaluate(facts(muted = setOf("Fusion Markets"))).title,
+        )
+        assertEquals(Level.OK, Health.evaluate(facts(open = listOf("FTMO", "Fusion Markets"), muted = setOf("FTMO"))).level)
+    }
+
+    @Test
+    fun softWarningsStillReady() {
+        val report = Health.evaluate(facts(battery = false))
+        assertEquals(Level.WARN, report.level)
+        assertEquals("✅ Ready – 1 warning", report.title)
+        assertEquals("✅ Ready – 2 warnings", Health.evaluate(facts(battery = false, popup = false)).title)
+        assertEquals(1, report.hints.size)
+    }
+}

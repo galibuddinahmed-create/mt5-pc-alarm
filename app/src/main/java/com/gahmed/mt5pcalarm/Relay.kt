@@ -68,8 +68,9 @@ object Relay {
         if (!Link.isConfigured) return
         registerNetworkCallback(app)
         synchronized(this) {
-            if (thread?.isAlive == true) return
+            // A thread that was told to stop but hasn't finished yet carries on instead.
             running = true
+            if (thread?.isAlive == true) return
             thread = Thread({ loop(app) }, "relay").apply {
                 isDaemon = true
                 start()

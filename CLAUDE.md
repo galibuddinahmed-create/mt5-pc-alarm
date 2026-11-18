@@ -23,8 +23,10 @@ The owner is a non-coder on a Xiaomi phone: explain manual steps plainly, Xiaomi
 - Bridge: finds MT5 data folders (`%APPDATA%\MetaQuotes\Terminal\*\origin.txt` + `MQL5`), tails each
   newest `MQL5\Logs\yyyymmdd.log` (UTF-16LE; MT5 writes immediately, but Explorer's size/date lag) from
   its end, picks lines whose 5th tab field starts with `Alert: `, batches alerts within 2 s (≤5 per
-  message), seals them and POSTs to `https://ntfy.sh/<topic>` with `Firebase: no`. Heartbeat on start and
-  every 30 min (terminals + whether each terminal64.exe is open). Resumes from `state.txt` if the last run
+  message), seals them and POSTs to `https://ntfy.sh/<topic>` with `Firebase: no`. Heartbeat on start,
+  every 15 min and when the set of open terminal64.exe changes (checked each minute), with
+  `state` "on"; a goodbye heartbeat (`sleep`/`shutdown`/`logoff`, 3 s timeout) from SystemEvents
+  PowerModeChanged/SessionEnding, and an immediate one after resume. Resumes from `state.txt` if the last run
   was < 15 min ago. `--test` sends a test alert; `--vector F` writes the crypto test vector.
 - Sealing: `m1.` + base64(iv16 | AES-256-CBC | HMAC-SHA256(iv|ct)); enc/mac keys = HMAC-SHA256(secret,
   "mt5pcalarm-enc"/"mt5pcalarm-mac"). `LinkTest` holds a vector made by the real bridge: if either side
@@ -33,7 +35,11 @@ The owner is a non-coder on a Xiaomi phone: explain manual steps plainly, Xiaomi
   (last message time, or 35m on first run), 120 s read timeout (relay keepalive is 45 s), retry backoff,
   reconnect on network change, de-dupe by message id (`SeenIds`). `Inbox` (main thread) stores heartbeats
   and decides each alert with `AlertRules.outcome` (>15 min old or before first connection = no ring).
-  `Ringer` plays USAGE_ALARM until stopped / cut-off. `Watchdog` = exact alarm every 10 min (USE_EXACT_ALARM)
+  `Ringer` plays USAGE_ALARM until stopped / cut-off. `Health.evaluate` (pure, unit-tested) turns
+  connection, PC check-in/state (stale after 35 min), open MT5s, alarm switch/volume/DND/quiet hours,
+  pop-up permission and battery optimisation into one verdict; it drives the permanent status
+  notification (LinkService re-posts only on change: 60 s tick, screen on, volume/DND/block broadcasts)
+  and the main screen checklist. `Watchdog` = exact alarm every 10 min (USE_EXACT_ALARM)
   that restarts the service, replaces a silent connection and posts a Problem after 2 failed checks.
 - ntfy.sh anonymous limits (checked 2026-11-18 via `/v1/account`): 250 messages/day per IP, messages
   kept 12 h, body ≤ 4096 bytes (bridge keeps plaintext ≤ 2800 bytes).

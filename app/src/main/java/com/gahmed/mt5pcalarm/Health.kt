@@ -1,0 +1,249 @@
+package com.gahmed.mt5pcalarm
+
+import android.app.NotificationManager
+import android.content.Context
+import android.media.AudioManager
+import android.os.Build
+import android.os.PowerManager
+
+/**
+ * Answers "is the app working, connected, and ready to ring?" for the permanent notification and the
+ * main screen. [evaluate] is plain Kotlin so the verdicts can be unit-tested; [report] gathers the facts.
+ */
+object Health {
+
+    enum class Level { OK, WARN, BAD }
+
+    class Check(val level: Level, val text: String, val hint: String? = null) {
+        val line: String
+            get() = when (level) {
+                Level.OK -> "✅ "
+                Level.WARN -> "⚠️ "
+                Level.BAD -> "❌ "
+            } + text
+    }
+
+    class Report(val level: Level, val title: String, val summary: String, val checks: List<Check>) {
+        /** What to do about each problem, for the main screen. */
+        val hints: List<String>
+            get() = checks.filter { it.level != Level.OK }.mapNotNull { it.hint }
+    }
+
+    enum class Connection { CONNECTED, CHECKING, CONNECTING, NO_INTERNET, STOPPED, NOT_LINKED }
+
+    /** The PC checks in every 15 minutes; after this long without one it's probably off, asleep or offline. */
+    const val PC_QUIET_MS = 35 * 60_000L
+
+    /** The relay sends a keepalive every 45 seconds; silence for this long means the connection is dead. */
+    const val RELAY_SILENT_MS = 150_000L
+
+    class Facts(
+        val connection: Connection,
+        val alarmsEnabled: Boolean,
+        /** "07:00" while quiet hours are on, otherwise null. */
+        val quietUntil: String?,
+        val alarmVolume: Int,
+        val alarmVolumeMax: Int,
+        val dndBlocksAlarms: Boolean,
+        val popupAllowed: Boolean,
+        val batteryUnrestricted: Boolean,
+        val pcLastSeen: Long,
+        /** "on", or what the PC said last: "sleep", "shutdown", "logoff". */
+        val pcState: String,
+        val openTerminals: List<String>,
+        val mutedTerminals: Set<String>,
+        val now: Long,
+        val stamp: (Long) -> String,
+    )
+
+    fun report(context: Context): Report = evaluate(gather(context))
+
+    fun evaluate(f: Facts): Report {
+        val connection = when (f.connection) {
+            Connection.CONNECTED -> Check(Level.OK, "Connected – listening for your PC")
+            Connection.CHECKING -> Check(Level.WARN, "Connection went quiet – reconnecting")
+            Connection.CONNECTING -> Check(
+                Level.WARN, "Connecting…",
+                "If this lasts more than a minute, check that the phone's internet works.",
+            )
+            Connection.NO_INTERNET -> Check(
+                Level.BAD, "No internet on this phone",
+                "Turn on Wi-Fi or mobile data. The app reconnects by itself, and alerts sent meanwhile still " +
+                    "arrive (up to 12 hours).",
+            )
+            Connection.STOPPED -> Check(
+                Level.BAD, "The connection isn't running",
+                "Open the app. If it keeps stopping, go through the Phone setup guide (Autostart, Battery saver, " +
+                    "Lock in Recents).",
+            )
+            Connection.NOT_LINKED -> Check(
+                Level.BAD, "This copy of the app isn't linked to your PC",
+                "Install the app again from the Releases link.",
+            )
+        }
+
+        val seen = f.pcLastSeen
+        val pcFresh = seen > 0 && f.now - seen <= PC_QUIET_MS && f.pcState == "on"
+        val pc = when {
+            seen == 0L -> Check(
+                Level.WARN, "PC: not heard from yet",
+                "Turn the PC on and log in to Windows. It checks in within a minute.",
+            )
+            f.pcState == "sleep" -> Check(
+                Level.WARN, "PC went to sleep at ${f.stamp(seen)}", "Alerts start again when the PC wakes up.",
+            )
+            f.pcState == "shutdown" -> Check(
+                Level.WARN, "PC was shut down at ${f.stamp(seen)}",
+                "Alerts start again when you turn the PC on and log in.",
+            )
+            f.pcState == "logoff" -> Check(
+                Level.WARN, "You logged off Windows at ${f.stamp(seen)}", "Log in to Windows on the PC to get alerts.",
+            )
+            pcFresh -> Check(Level.OK, "PC on – checked in ${f.stamp(seen)}")
+            else -> Check(
+                Level.WARN, "PC: no check-in since ${f.stamp(seen)} – off, asleep or offline?",
+                "If the PC is on and online, the MT5 PC Alarm bridge may have stopped. On the PC, open " +
+                    "%USERPROFILE%\\MT5PcAlarm\\bridge.log, or ask Claude to check it.",
+            )
+        }
+
+        val ringing = f.openTerminals.filter { it !in f.mutedTerminals }
+        val mt5: Check? = if (!pcFresh) null else when {
+            f.openTerminals.isEmpty() -> Check(
+                Level.WARN, "No MT5 open on the PC", "Open MT5 on the PC – alerts only come from MT5s that are open.",
+            )
+            ringing.isEmpty() -> Check(
+                Level.WARN, "MT5 open (${f.openTerminals.joinToString(", ")}) but switched off in Settings",
+                "Switch it on in Settings → Which MT5s ring.",
+            )
+            else -> Check(Level.OK, "MT5 open: " + ringing.joinToString(", "))
+        }
+
+        val alarm = when {
+            !f.alarmsEnabled -> Check(
+                Level.BAD, "Alarms are switched off", "Switch on “Ring alarms for MT5 alerts” on the main screen.",
+            )
+            f.alarmVolume == 0 -> Check(
+                Level.BAD, "Alarm volume is at zero – the alarm would be silent",
+                "Turn up the alarm volume in your phone's Sound settings.",
+            )
+            f.dndBlocksAlarms -> Check(
+                Level.BAD, "Do Not Disturb is blocking alarms",
+                "Turn off Do Not Disturb, or allow alarms in its settings.",
+            )
+            f.quietUntil != null -> Check(
+                Level.WARN, "Quiet hours until ${f.quietUntil} – alerts are listed but don't ring",
+            )
+            else -> Check(Level.OK, "Alarm ready – alarm volume ${f.alarmVolume} of ${f.alarmVolumeMax}")
+        }
+
+        val extras = listOfNotNull(
+            if (f.popupAllowed) null else Check(
+                Level.WARN, "The “Stop alarm” pop-up is blocked",
+                "Allow MT5 PC Alarm's notifications (Phone setup guide, step 1). The alarm still rings; open the " +
+                    "app to stop it.",
+            ),
+            if (f.batteryUnrestricted) null else Check(
+                Level.WARN, "Battery optimisation is on – Android may cut the connection",
+                "Phone setup guide → Turn off battery optimisation.",
+            ),
+        )
+
+        val checks = listOfNotNull(connection, pc, mt5, alarm) + extras
+        val warnings = extras.size
+
+        val level: Level
+        val title: String
+        when {
+            connection.level == Level.BAD -> {
+                level = Level.BAD
+                title = if (f.connection == Connection.NO_INTERNET) "❌ Not connected – no internet" else "❌ Not connected"
+            }
+            connection.level != Level.OK -> {
+                level = Level.WARN
+                title = "⏳ Connecting – not ready yet"
+            }
+            alarm.level == Level.BAD -> {
+                level = Level.BAD
+                title = "❌ Won't ring – " + when {
+                    !f.alarmsEnabled -> "alarms switched off"
+                    f.alarmVolume == 0 -> "alarm volume is 0"
+                    else -> "Do Not Disturb"
+                }
+            }
+            alarm.level != Level.OK -> {
+                level = Level.WARN
+                title = "🌙 Quiet hours until ${f.quietUntil}"
+            }
+            pc.level != Level.OK -> {
+                level = Level.WARN
+                title = "⚠️ Phone ready – " + when {
+                    seen == 0L -> "waiting for your PC"
+                    f.pcState == "sleep" -> "PC asleep"
+                    f.pcState == "shutdown" -> "PC shut down"
+                    f.pcState == "logoff" -> "logged off on PC"
+                    else -> "PC offline?"
+                }
+            }
+            mt5 != null && mt5.level != Level.OK -> {
+                level = Level.WARN
+                title = if (f.openTerminals.isEmpty()) "⚠️ Phone ready – no MT5 open" else "⚠️ Phone ready – MT5 switched off"
+            }
+            warnings > 0 -> {
+                level = Level.WARN
+                title = "✅ Ready – $warnings " + (if (warnings > 1) "warnings" else "warning")
+            }
+            else -> {
+                level = Level.OK
+                title = "✅ Ready – MT5 alerts will ring"
+            }
+        }
+
+        val summary = checks.firstOrNull { it.level != Level.OK }?.text
+            ?: listOfNotNull(pc.text, mt5?.text).joinToString(" · ")
+        return Report(level, title, summary, checks)
+    }
+
+    private fun gather(context: Context): Facts {
+        val prefs = Prefs(context)
+        val now = System.currentTimeMillis()
+        val audio = context.systemService<AudioManager>()
+        val connection = when {
+            !Link.isConfigured -> Connection.NOT_LINKED
+            Relay.state == Relay.State.CONNECTED && now - Relay.lastContact <= RELAY_SILENT_MS -> Connection.CONNECTED
+            Relay.state == Relay.State.CONNECTED -> Connection.CHECKING
+            !Relay.hasInternet(context) -> Connection.NO_INTERNET
+            !LinkService.isRunning -> Connection.STOPPED
+            else -> Connection.CONNECTING
+        }
+        return Facts(
+            connection = connection,
+            alarmsEnabled = prefs.alarmsEnabled,
+            quietUntil = if (prefs.isQuietNow()) Times.ofDay(context, prefs.quietEnd) else null,
+            alarmVolume = audio.getStreamVolume(AudioManager.STREAM_ALARM),
+            alarmVolumeMax = audio.getStreamMaxVolume(AudioManager.STREAM_ALARM),
+            dndBlocksAlarms = dndBlocksAlarms(context),
+            popupAllowed = Notifier.notificationsAllowed(context),
+            batteryUnrestricted = context.systemService<PowerManager>().isIgnoringBatteryOptimizations(context.packageName),
+            pcLastSeen = prefs.pcLastSeen,
+            pcState = prefs.pcState,
+            openTerminals = prefs.pcTerminals.filter { it.open }.map { it.name },
+            mutedTerminals = prefs.knownTerminals.filter { prefs.isMuted(it) }.toSet(),
+            now = now,
+            stamp = { Times.stamp(context, it) },
+        )
+    }
+
+    /** Do Not Disturb set to "Total silence", or to "Priority only" without alarms. */
+    private fun dndBlocksAlarms(context: Context): Boolean = try {
+        val nm = Notifier.manager(context)
+        when (nm.currentInterruptionFilter) {
+            NotificationManager.INTERRUPTION_FILTER_NONE -> true
+            NotificationManager.INTERRUPTION_FILTER_PRIORITY -> Build.VERSION.SDK_INT >= 28 &&
+                (nm.notificationPolicy.priorityCategories and NotificationManager.Policy.PRIORITY_CATEGORY_ALARMS) == 0
+            else -> false
+        }
+    } catch (e: Exception) {
+        false
+    }
+}

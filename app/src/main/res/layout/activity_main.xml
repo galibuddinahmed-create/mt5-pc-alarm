@@ -23,17 +23,14 @@
             android:textStyle="bold" />
 
         <TextView
-            android:id="@+id/tvPc"
-            style="@style/StatusLine" />
+            android:id="@+id/tvChecks"
+            style="@style/StatusLine"
+            android:lineSpacingExtra="4dp" />
 
         <TextView
-            android:id="@+id/tvQuiet"
+            android:id="@+id/tvHints"
             style="@style/StatusLine"
-            android:visibility="gone" />
-
-        <TextView
-            android:id="@+id/tvWarning"
-            style="@style/StatusLine"
+            android:layout_marginTop="6dp"
             android:textColor="@color/problem"
             android:visibility="gone" />
 

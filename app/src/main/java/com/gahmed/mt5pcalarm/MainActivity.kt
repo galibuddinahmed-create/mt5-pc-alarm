@@ -2,7 +2,6 @@ package com.gahmed.mt5pcalarm
 
 import android.app.Activity
 import android.content.Intent
-import android.content.res.ColorStateList
 import android.graphics.Typeface
 import android.os.Bundle
 import android.os.Handler
@@ -17,10 +16,8 @@ class MainActivity : Activity() {
 
     private lateinit var prefs: Prefs
     private lateinit var statusView: TextView
-    private lateinit var statusColors: ColorStateList
-    private lateinit var pcView: TextView
-    private lateinit var quietView: TextView
-    private lateinit var warningView: TextView
+    private lateinit var checksView: TextView
+    private lateinit var hintsView: TextView
     private lateinit var stopAlarmButton: Button
     private lateinit var historyView: LinearLayout
     private lateinit var historyEmptyView: TextView
@@ -43,10 +40,8 @@ class MainActivity : Activity() {
         prefs = Prefs(this)
 
         statusView = findViewById(R.id.tvStatus)
-        statusColors = statusView.textColors
-        pcView = findViewById(R.id.tvPc)
-        quietView = findViewById(R.id.tvQuiet)
-        warningView = findViewById(R.id.tvWarning)
+        checksView = findViewById(R.id.tvChecks)
+        hintsView = findViewById(R.id.tvHints)
         stopAlarmButton = findViewById(R.id.btnStopAlarm)
         historyView = findViewById(R.id.history)
         historyEmptyView = findViewById(R.id.tvHistoryEmpty)
@@ -95,27 +90,22 @@ class MainActivity : Activity() {
     }
 
     private fun render() {
-        val (status, ok) = Status.connection(this)
-        statusView.text = status
-        if (ok) statusView.setTextColor(statusColors) else statusView.setTextColor(getColor(R.color.problem))
-        pcView.text = Status.pcLong(this)
-
-        if (prefs.isQuietNow()) {
-            quietView.text = "🌙 Quiet hours until ${Times.ofDay(this, prefs.quietEnd)} – nothing rings"
-            quietView.visibility = View.VISIBLE
-        } else {
-            quietView.visibility = View.GONE
-        }
-
-        val warning = when {
-            !Notifier.notificationsAllowed(this) ->
-                "MT5 PC Alarm's notifications are turned off, so you won't see “Stop alarm”. Tap “Phone setup guide” below."
-            Ringer.alarmVolumeIsOff(this) ->
-                "Your phone's alarm volume is at zero, so alarms will be silent. Turn it up in your phone's Sound settings."
-            else -> null
-        }
-        warningView.text = warning.orEmpty()
-        warningView.visibility = if (warning == null) View.GONE else View.VISIBLE
+        val report = Health.report(this)
+        statusView.text = report.title
+        statusView.setTextColor(
+            getColor(
+                when (report.level) {
+                    Health.Level.OK -> R.color.status_ok
+                    Health.Level.WARN -> R.color.status_warn
+                    Health.Level.BAD -> R.color.problem
+                }
+            )
+        )
+        checksView.text = report.checks.joinToString("\n") { it.line }
+        val hints = report.hints
+        hintsView.text = hints.joinToString("\n") { "→ $it" }
+        hintsView.visibility = if (hints.isEmpty()) View.GONE else View.VISIBLE
+        LinkService.refresh(this)
 
         stopAlarmButton.visibility = if (Ringer.isRinging) View.VISIBLE else View.GONE
         renderHistory()

@@ -40,9 +40,17 @@ class TerminalState(val name: String, val open: Boolean)
 sealed class PcMessage(val sent: Long) {
     class Alerts(sent: Long, val alerts: List<PcAlert>) : PcMessage(sent)
 
-    /** Sent when the PC bridge starts and every 30 minutes after. */
-    class Heartbeat(sent: Long, val bridge: String, val started: Boolean, val terminals: List<TerminalState>) :
-        PcMessage(sent)
+    /**
+     * Sent when the PC bridge starts, every 15 minutes, when an MT5 opens or closes, and when the PC goes
+     * away. [state] is "on", or "sleep", "shutdown" or "logoff" for the goodbye.
+     */
+    class Heartbeat(
+        sent: Long,
+        val bridge: String,
+        val started: Boolean,
+        val state: String,
+        val terminals: List<TerminalState>,
+    ) : PcMessage(sent)
 }
 
 object Payload {
@@ -71,7 +79,9 @@ object Payload {
                     val t = array!!.optJSONObject(i) ?: return@mapNotNull null
                     TerminalState(t.optString("name"), t.optBoolean("open", false))
                 }
-                PcMessage.Heartbeat(sent, o.optString("bridge"), o.optBoolean("started", false), terminals)
+                PcMessage.Heartbeat(
+                    sent, o.optString("bridge"), o.optBoolean("started", false), o.optString("state", "on"), terminals,
+                )
             }
             else -> null
         }
