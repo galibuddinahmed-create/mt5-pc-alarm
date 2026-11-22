@@ -142,7 +142,14 @@ def seal(text):
     return "m1." + base64.b64encode(body + hmac.new(mac, body, hashlib.sha256).digest()).decode()
 
 
+last_label = ""
+
+
 def send_alert(label):
+    """Every alert has its own text, so one case can't pass on the alarm of the case before it."""
+    global last_label
+    last_label = f"{label} #{os.urandom(3).hex()}"
+    label = last_label
     now = int(time.time() * 1000)
     relay.publish(seal(json.dumps({
         "v": 1, "type": "alerts", "sent": now,
@@ -178,6 +185,10 @@ def alarm_sounding():
         "state:started" in line and "USAGE_ALARM" in line
         for line in sh("dumpsys audio").splitlines()
     )
+
+
+def alert_shown():
+    return last_label in sh("dumpsys notification --noredact")
 
 
 def as_root():
@@ -252,16 +263,38 @@ def record(name, ok, detail):
         (out / f"fail-{slug}.txt").write_text(
             "\n\n########\n".join([
                 sh("dumpsys power"), sh("dumpsys netpolicy"), sh(f"dumpsys activity services {APP}"),
-                sh(f"dumpsys alarm | grep -A8 {APP}"), adb("logcat", "-d", "-t", "1500"),
+                sh(f"dumpsys alarm | grep -A8 {APP}"), sh("dumpsys audio"),
+                sh(f"cat /data/user_de/0/{APP}/shared_prefs/mt5_pc_alarm_diary.xml"),
+                adb("logcat", "-d", "-t", "8000"),
             ]),
             encoding="utf-8",
         )
 
 
-def expect_ring(name, limit, label=None):
-    took = wait_for(alarm_sounding, limit)
-    record(name, took is not None,
-           f"rang after {took:.1f}s" if took is not None else f"no alarm within {limit}s")
+def expect_ring(name, limit):
+    arrived = wait_for(alert_shown, limit, 0.5)
+    if arrived is None:
+        record(name, False, f"alert didn't arrive within {limit}s")
+        return
+    sounded = wait_for(alarm_sounding, 8, 0.5)
+    if sounded is None:
+        record(name, False, f"arrived after {arrived:.1f}s, but no alarm sound")
+        return
+    record(name, True, f"arrived after {arrived:.1f}s and sounded")
+
+
+def case_screen_on():
+    relaxed()
+    send_alert("screen on")
+    expect_ring("control: screen on, battery full", 20)
+
+
+def case_long_sleep():
+    relaxed()
+    saving_battery()
+    time.sleep(240)
+    send_alert("long sleep")
+    expect_ring("after 4 min asleep in battery saver", 20)
 
 
 def case_saver(name, exempt=True, data_saver=False):
@@ -296,6 +329,8 @@ def case_hung_connect():
     relay.hang_next_stream = True
     relay.close_streams()
     time.sleep(8)
+    if relay.hang_next_stream:
+        print("      note: the app hadn't tried to reconnect yet", flush=True)
     send_alert("hung reconnect")
     expect_ring("reconnect got stuck", 90)
 
@@ -322,6 +357,9 @@ def case_blocked():
     time.sleep(100)
     send_alert("blocked")
     time.sleep(20)
+    if alert_shown():
+        record("internet cut off for 2 min, then back", False, "test error: the internet wasn't really cut off")
+        return
     sh("cmd connectivity set-package-networking-enabled true " + APP)
     sh("cmd connectivity set-chain3-enabled false")
     expect_ring("internet cut off for 2 min, then back", 75)
@@ -371,9 +409,11 @@ def main():
         return 1
 
     cases = [
+        case_screen_on,
         lambda: case_saver("15%, battery saver, deep Doze"),
         lambda: case_saver("same, battery optimisation left on", exempt=False),
         lambda: case_saver("same, Data saver on too", exempt=True, data_saver=True),
+        case_long_sleep,
         case_cpu_awake,
         case_silent_connection,
         case_hung_connect,
