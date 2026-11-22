@@ -3,6 +3,7 @@
     <string name="app_name">MT5 PC Alarm</string>
     <string name="settings">Settings</string>
     <string name="setup_guide">Phone setup guide</string>
+    <string name="copy_diagnostics">Copy diagnostic report</string>
     <string name="stop_alarm">Stop alarm</string>
     <string name="alarms_switch">Ring alarms for MT5 alerts</string>
     <string name="test_alarm">Test alarm</string>
@@ -19,6 +20,6 @@
     <string name="quiet_hours_on">Quiet hours on</string>
     <string name="quiet_hours_note">Uses your phone’s clock. During quiet hours nothing rings, but alerts are still listed.</string>
     <string name="how_it_works">How it connects to your PC</string>
-    <string name="how_it_works_text">MT5 PC Alarm for Windows (the bell icon by your PC’s clock) watches every MT5 on the PC and sends each alert about a second after it pops up. It locks each alert with a key only your PC and this app have, and sends it through ntfy.sh, a free relay service that this app stays connected to. The relay only ever sees locked messages.\n\nThe PC checks in every 15 minutes, straight away when an MT5 opens or closes, and just before it sleeps or shuts down. The permanent notification shows whether everything is ready to ring.\n\nIf the phone is offline for a while, alerts sent meanwhile arrive when it reconnects (up to 12 hours). Those older than 15 minutes are listed but don’t ring.\n\nAlerts only come while your PC is on, logged in and online.</string>
+    <string name="how_it_works_text">MT5 PC Alarm for Windows (the bell icon by your PC’s clock) watches every MT5 on the PC and sends each alert about a second after it pops up. It locks each alert with a key only your PC and this app have, and sends it through ntfy.sh, a free relay service that this app stays connected to. The relay only ever sees locked messages.\n\nThe PC checks in every 15 minutes, straight away when an MT5 opens or closes, and just before it sleeps or shuts down. The permanent notification shows whether everything is ready to ring.\n\nIf the phone is offline for a while, alerts sent meanwhile arrive when it reconnects (up to 12 hours). They ring however late if the phone was switched on when they fired; from while it was switched off, only the last 15 minutes ring.\n\nSo that battery saver can’t silence it, the app keeps the phone’s processor awake and checks every minute by a second route. This uses some extra battery.\n\nAlerts only come while your PC is on, logged in and online.</string>
     <string name="test_from_pc">On your PC, click the MT5 PC Alarm bell by the clock and choose “Send a test alarm to my phone”. Within a few seconds this phone rings and the test appears on the main screen.\n\nFrom then on, every alert an indicator or EA shows in MT5 on your PC rings here, as long as the PC is on and online. You can also test just this phone’s alarm sound:</string>
 </resources>

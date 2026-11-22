@@ -340,6 +340,21 @@ def case_reboot():
     expect_ring("restarted on low battery, app never opened", 150)
 
 
+def case_before_unlock():
+    relaxed()
+    sh("locksettings set-pin 1234")
+    try:
+        adb("reboot")
+        time.sleep(5)
+        wait_boot()
+        sh("dumpsys battery unplug")
+        sh("dumpsys battery set level 15")
+        send_alert("before unlock")
+        expect_ring("restarted with a PIN, not yet unlocked", 150)
+    finally:
+        sh("locksettings clear --old 1234")
+
+
 def main():
     server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
     server.daemon_threads = True
@@ -365,6 +380,7 @@ def main():
         case_killed,
         case_blocked,
         case_reboot,
+        case_before_unlock,
     ]
     for case in cases:
         try:

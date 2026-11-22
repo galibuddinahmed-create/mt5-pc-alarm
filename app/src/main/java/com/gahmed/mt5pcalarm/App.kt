@@ -9,6 +9,7 @@ class App : Application() {
         super.onCreate()
         Events.appContext = this
         Notifier.ensureChannels(this)
+        Diary.noteLastExit(this)
         Watchdog.schedule(this)
         LinkService.start(this)
     }

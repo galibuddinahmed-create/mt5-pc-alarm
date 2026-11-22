@@ -1,6 +1,7 @@
 package com.gahmed.mt5pcalarm
 
 import android.content.Context
+import android.os.SystemClock
 
 /** Acts on what the PC sent. Runs on the main thread. */
 object Inbox {
@@ -30,6 +31,7 @@ object Inbox {
         prefs.addKnownTerminals(alerts.filter { !it.test }.map { it.terminal })
         val now = System.currentTimeMillis()
         val quiet = prefs.isQuietNow()
+        val phoneOnSince = now - SystemClock.elapsedRealtime()
         var ringFor: PcAlert? = null
         var ringCount = 0
         for (alert in alerts) {
@@ -37,8 +39,10 @@ object Inbox {
             if (alert.time < prefs.linkedSince - 60_000L) continue
             val outcome = AlertRules.outcome(
                 alert, now, prefs.linkedSince, prefs.alarmsEnabled, quiet, prefs.isMuted(alert.terminal),
+                phoneOnSince,
             )
             History.add(context, alert, outcome)
+            Diary.add(context, "Alert arrived ${(now - alert.time) / 1000} s after it fired: ${outcome.name}")
             if (outcome.rings) {
                 ringFor = alert
                 ringCount += 1 + alert.more

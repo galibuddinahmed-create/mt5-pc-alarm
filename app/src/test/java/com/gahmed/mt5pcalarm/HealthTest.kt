@@ -87,10 +87,22 @@ class HealthTest {
 
     @Test
     fun softWarningsStillReady() {
-        val report = Health.evaluate(facts(battery = false))
+        val report = Health.evaluate(facts(popup = false))
         assertEquals(Level.WARN, report.level)
         assertEquals("✅ Ready – 1 warning", report.title)
-        assertEquals("✅ Ready – 2 warnings", Health.evaluate(facts(battery = false, popup = false)).title)
         assertEquals(1, report.hints.size)
+    }
+
+    @Test
+    fun batteryOptimisationIsNotCalledReady() {
+        val report = Health.evaluate(facts(battery = false))
+        assertEquals(Level.BAD, report.level)
+        assertEquals("❌ May miss alarms – tap to fix", report.title)
+    }
+
+    @Test
+    fun backupAndBlockedConnections() {
+        assertEquals("✅ Ready – MT5 alerts will ring", Health.evaluate(facts(connection = Connection.BACKUP)).title)
+        assertEquals("❌ Phone is blocking the internet", Health.evaluate(facts(connection = Connection.BLOCKED)).title)
     }
 }

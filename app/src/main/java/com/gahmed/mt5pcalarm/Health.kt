@@ -1,8 +1,10 @@
 package com.gahmed.mt5pcalarm
 
+import android.app.ActivityManager
 import android.app.NotificationManager
 import android.content.Context
 import android.media.AudioManager
+import android.net.ConnectivityManager
 import android.os.Build
 import android.os.PowerManager
 
@@ -29,13 +31,10 @@ object Health {
             get() = checks.filter { it.level != Level.OK }.mapNotNull { it.hint }
     }
 
-    enum class Connection { CONNECTED, CHECKING, CONNECTING, NO_INTERNET, STOPPED, NOT_LINKED }
+    enum class Connection { CONNECTED, BACKUP, CHECKING, CONNECTING, BLOCKED, NO_INTERNET, STOPPED, NOT_LINKED }
 
     /** The PC checks in every 15 minutes; after this long without one it's probably off, asleep or offline. */
     const val PC_QUIET_MS = 35 * 60_000L
-
-    /** The relay sends a keepalive every 45 seconds; silence for this long means the connection is dead. */
-    const val RELAY_SILENT_MS = 150_000L
 
     class Facts(
         val connection: Connection,
@@ -54,6 +53,8 @@ object Health {
         val mutedTerminals: Set<String>,
         val now: Long,
         val stamp: (Long) -> String,
+        val backgroundRestricted: Boolean = false,
+        val dataSaverRestricted: Boolean = false,
     )
 
     fun report(context: Context): Report = evaluate(gather(context))
@@ -61,7 +62,12 @@ object Health {
     fun evaluate(f: Facts): Report {
         val connection = when (f.connection) {
             Connection.CONNECTED -> Check(Level.OK, "Connected – listening for your PC")
+            Connection.BACKUP -> Check(Level.OK, "Connected by the backup check – alerts up to a minute late")
             Connection.CHECKING -> Check(Level.WARN, "Connection went quiet – reconnecting")
+            Connection.BLOCKED -> Check(
+                Level.BAD, "The phone is blocking this app's internet",
+                "Phone setup guide → Battery saver: No restrictions, and Allow internet in the background.",
+            )
             Connection.CONNECTING -> Check(
                 Level.WARN, "Connecting…",
                 "If this lasts more than a minute, check that the phone's internet works.",
@@ -148,10 +154,19 @@ object Health {
                     "app to stop it.",
             ),
             if (f.batteryUnrestricted) null else Check(
-                Level.WARN, "Battery optimisation is on – Android may cut the connection",
+                Level.BAD, "Battery optimisation is on – alarms can fail in battery saver",
                 "Phone setup guide → Turn off battery optimisation.",
             ),
+            if (!f.backgroundRestricted) null else Check(
+                Level.BAD, "The phone restricts this app in the background",
+                "Phone setup guide → Battery saver: No restrictions.",
+            ),
+            if (!f.dataSaverRestricted) null else Check(
+                Level.WARN, "Data saver restricts this app",
+                "Phone setup guide → Allow internet in the background.",
+            ),
         )
+        val unsafe = extras.any { it.level == Level.BAD }
 
         val checks = listOfNotNull(connection, pc, mt5, alarm) + extras
         val warnings = extras.size
@@ -161,7 +176,11 @@ object Health {
         when {
             connection.level == Level.BAD -> {
                 level = Level.BAD
-                title = if (f.connection == Connection.NO_INTERNET) "❌ Not connected – no internet" else "❌ Not connected"
+                title = when (f.connection) {
+                    Connection.NO_INTERNET -> "❌ Not connected – no internet"
+                    Connection.BLOCKED -> "❌ Phone is blocking the internet"
+                    else -> "❌ Not connected"
+                }
             }
             connection.level != Level.OK -> {
                 level = Level.WARN
@@ -174,6 +193,10 @@ object Health {
                     f.alarmVolume == 0 -> "alarm volume is 0"
                     else -> "Do Not Disturb"
                 }
+            }
+            unsafe -> {
+                level = Level.BAD
+                title = "❌ May miss alarms – tap to fix"
             }
             alarm.level != Level.OK -> {
                 level = Level.WARN
@@ -215,8 +238,10 @@ object Health {
         val audio = context.systemService<AudioManager>()
         val connection = when {
             !Link.isConfigured -> Connection.NOT_LINKED
-            Relay.state == Relay.State.CONNECTED && now - Relay.lastContact <= RELAY_SILENT_MS -> Connection.CONNECTED
+            Relay.streamIsFresh() -> Connection.CONNECTED
+            Relay.backupWorks() -> Connection.BACKUP
             Relay.state == Relay.State.CONNECTED -> Connection.CHECKING
+            Relay.isBlocked(context) -> Connection.BLOCKED
             !Relay.hasInternet(context) -> Connection.NO_INTERNET
             !LinkService.isRunning -> Connection.STOPPED
             else -> Connection.CONNECTING
@@ -236,6 +261,10 @@ object Health {
             mutedTerminals = prefs.knownTerminals.filter { prefs.isMuted(it) }.toSet(),
             now = now,
             stamp = { Times.stamp(context, it) },
+            backgroundRestricted = Build.VERSION.SDK_INT >= 28 &&
+                context.systemService<ActivityManager>().isBackgroundRestricted,
+            dataSaverRestricted = context.systemService<ConnectivityManager>().restrictBackgroundStatus ==
+                ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED,
         )
     }
 

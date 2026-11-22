@@ -10,7 +10,7 @@ import java.time.LocalTime
 class Prefs(context: Context) {
 
     val sp: SharedPreferences =
-        context.applicationContext.getSharedPreferences("mt5_pc_alarm", Context.MODE_PRIVATE)
+        Storage.of(context).getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
     // --- Settings -----------------------------------------------------------------------
 
@@ -123,6 +123,7 @@ class Prefs(context: Context) {
         }
 
     companion object {
+        const val FILE = "mt5_pc_alarm"
         val RING_SECONDS = listOf(30, 60, 120, 300, 600, 900)
 
         private const val K_ALARMS = "alarms_enabled"
@@ -131,7 +132,8 @@ class Prefs(context: Context) {
         private const val K_QUIET = "quiet_enabled"
         private const val K_QUIET_START = "quiet_start"
         private const val K_QUIET_END = "quiet_end"
-        private const val K_SETUP_DONE = "setup_done"
+        // v2: shows the guide once more, for the battery saver steps.
+        private const val K_SETUP_DONE = "setup_done_v2"
         private const val K_NOTIF_ASKED = "notification_permission_asked"
         private const val K_KNOWN_TERMINALS = "known_terminals"
         private const val K_MUTED = "muted_terminals"

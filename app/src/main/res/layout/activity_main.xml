@@ -98,5 +98,11 @@
                 style="@style/WideButton"
                 android:text="@string/setup_guide" />
         </LinearLayout>
+
+        <Button
+            android:id="@+id/btnDiagnostics"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/copy_diagnostics" />
     </LinearLayout>
 </ScrollView>

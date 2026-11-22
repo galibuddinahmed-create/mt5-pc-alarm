@@ -1,8 +1,11 @@
 package com.gahmed.mt5pcalarm
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.graphics.Typeface
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -68,6 +71,8 @@ class MainActivity : Activity() {
             startActivity(Intent(this, SetupActivity::class.java))
         }
 
+        findViewById<Button>(R.id.btnDiagnostics).setOnClickListener { copyDiagnostics() }
+
         if (!prefs.setupDone && savedInstanceState == null) {
             startActivity(Intent(this, SetupActivity::class.java))
         }
@@ -78,7 +83,8 @@ class MainActivity : Activity() {
         // Opening the app counts as "I've seen it".
         Ringer.stop(this)
         LinkService.start(this)
-        if (Relay.state == Relay.State.WAITING) Relay.reconnectNow()
+        if (Relay.state == Relay.State.WAITING) Relay.restart(this, "app opened")
+        Relay.poll(this)
         Events.onChange = { render() }
         handler.post(refresher)
     }
@@ -109,6 +115,20 @@ class MainActivity : Activity() {
 
         stopAlarmButton.visibility = if (Ringer.isRinging) View.VISIBLE else View.GONE
         renderHistory()
+    }
+
+    private fun copyDiagnostics() {
+        val report = Health.report(this)
+        val text = listOf(
+            "MT5 PC Alarm ${BuildConfig.VERSION_NAME} · ${Build.MODEL} · Android ${Build.VERSION.RELEASE} · ${Build.VERSION.INCREMENTAL}",
+            report.title,
+            report.checks.joinToString("\n") { it.line },
+            "Last connection error: ${Relay.lastError ?: "none"}",
+            "--- log",
+            Diary.text(this),
+        ).joinToString("\n")
+        systemService<ClipboardManager>().setPrimaryClip(ClipData.newPlainText("MT5 PC Alarm report", text))
+        toast("Report copied. Paste it to Claude.")
     }
 
     private fun renderHistory() {

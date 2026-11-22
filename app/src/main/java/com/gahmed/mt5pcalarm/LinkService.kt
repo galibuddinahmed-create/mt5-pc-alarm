@@ -1,5 +1,6 @@
 package com.gahmed.mt5pcalarm
 
+import android.annotation.SuppressLint
 import android.app.NotificationManager
 import android.app.Service
 import android.content.BroadcastReceiver
@@ -11,30 +12,48 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 
 /**
- * Always runs (as a foreground service) and holds the connection to the relay, so an alert from the
- * PC arrives within seconds even with the screen off, and Xiaomi's battery saver doesn't freeze the
- * app. Its permanent notification is the app's status: whether it's connected and ready to ring.
- * Rings happen inside this service's process.
+ * Always runs, as a foreground service, which is what lets an app keep internet and wake locks in battery
+ * saver and Doze. It keeps the phone's processor awake (the screen stays off), because a sleeping processor
+ * stops every timer that would notice a dead connection. That costs some battery; the owner asked for the
+ * alarm to ring no matter what (2026-11-22). Its permanent notification is the app's status.
  */
 class LinkService : Service() {
 
     private val handler = Handler(Looper.getMainLooper())
+    private var awake: PowerManager.WakeLock? = null
 
-    /** Times like "PC checked in 10:42" and quiet hours change with the clock; a dead connection shows up late. */
     private val ticker = object : Runnable {
         override fun run() {
-            Relay.checkHealth(this@LinkService)
+            keepAwake()
+            Watchdog.tick(this@LinkService)
             refresh(this@LinkService)
             handler.postDelayed(this, TICK_MS)
         }
     }
 
-    /** Things that change whether the alarm can sound, and the screen coming on (so the status is fresh). */
+    /** Battery saving starting or ending, the screen coming on, and what decides if the alarm can sound. */
     private val changes = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action == Intent.ACTION_SCREEN_ON) Relay.checkHealth(context)
+            when (intent.action) {
+                PowerManager.ACTION_POWER_SAVE_MODE_CHANGED -> {
+                    val on = context.systemService<PowerManager>().isPowerSaveMode
+                    Diary.add(context, if (on) "Battery saver came on" else "Battery saver went off")
+                    // Android may cut open connections when this changes, without telling the app.
+                    Relay.restart(context, "battery saver changed")
+                    Relay.poll(context)
+                }
+                PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED,
+                Intent.ACTION_SCREEN_ON,
+                Intent.ACTION_SCREEN_OFF,
+                -> {
+                    Relay.checkHealth(context)
+                    Relay.poll(context, minGapMs = 15_000L)
+                }
+                Intent.ACTION_BATTERY_LOW -> Diary.add(context, "Battery low")
+            }
             refresh(context)
         }
     }
@@ -52,17 +71,27 @@ class LinkService : Service() {
         try {
             startForeground(Notifier.ID_LINK, if (content != null) Notifier.link(this, content) else Notifier.link(this))
         } catch (e: Exception) {
+            Diary.add(this, "The service wasn't allowed to start: ${e.javaClass.simpleName}")
             stopSelf()
             return START_NOT_STICKY
         }
         lastShown = content
-        if (running == null) {
+        keepAwake()
+        if (running !== this) {
             running = this
+            Diary.add(this, "Listening")
             listenForChanges()
             handler.postDelayed(ticker, TICK_MS)
         }
         Relay.start(applicationContext)
+        Watchdog.schedule(this)
         return START_STICKY
+    }
+
+    /** Swiped out of Recents: some phones kill the app next, so have it started again shortly. */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        Watchdog.schedule(this, RESTART_MS)
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
@@ -78,12 +107,29 @@ class LinkService : Service() {
         if (running === this) running = null
         lastShown = null
         Relay.stop()
+        awake?.let { if (it.isHeld) it.release() }
+        Diary.add(this, "Service stopped; starting it again")
+        Watchdog.schedule(this, RESTART_MS)
         super.onDestroy()
+    }
+
+    // Held for as long as the service lives, on purpose: see the class comment.
+    @SuppressLint("WakelockTimeout")
+    private fun keepAwake() {
+        val lock = awake ?: systemService<PowerManager>()
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "mt5pcalarm:listening")
+            .apply { setReferenceCounted(false) }
+            .also { awake = it }
+        if (!lock.isHeld) lock.acquire()
     }
 
     private fun listenForChanges() {
         val filter = IntentFilter().apply {
+            addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+            addAction(PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED)
+            addAction(Intent.ACTION_BATTERY_LOW)
             addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Intent.ACTION_USER_PRESENT)
             addAction(AudioManager.RINGER_MODE_CHANGED_ACTION)
             addAction("android.media.VOLUME_CHANGED_ACTION")
@@ -102,12 +148,13 @@ class LinkService : Service() {
             }
             listening = true
         } catch (e: Exception) {
-            // The status still refreshes every minute.
+            // The tick still checks everything.
         }
     }
 
     companion object {
-        private const val TICK_MS = 60_000L
+        private const val TICK_MS = 15_000L
+        private const val RESTART_MS = 5_000L
 
         private var running: LinkService? = null
 
@@ -126,7 +173,8 @@ class LinkService : Service() {
             try {
                 context.startForegroundService(Intent(context, LinkService::class.java))
             } catch (e: Exception) {
-                // Not allowed from the background right now; the watchdog or opening the app tries again.
+                // The one-minute check, or opening the app, tries again.
+                Diary.add(context, "Android refused to start the service: ${e.javaClass.simpleName}")
             }
         }
 

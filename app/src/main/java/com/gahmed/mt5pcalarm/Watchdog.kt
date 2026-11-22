@@ -8,24 +8,29 @@ import android.os.Build
 import android.os.SystemClock
 
 /**
- * Every 10 minutes, even in deep sleep, checks that the connection service runs and the connection
- * is alive, restarting either if not. If the app still can't connect on two checks in a row while
- * the phone has internet, it posts a "Problem" notification.
+ * The safety net under the connection. An exact alarm every minute, which goes off in battery saver and
+ * Doze and starts the app again if the phone killed it, does four things: makes sure the service runs,
+ * replaces a dead or stuck stream, fetches alerts by the backup poll, and tells the user if nothing has
+ * got through for [CHECKS_BEFORE_WARNING] minutes (whatever the cause, "no internet" included).
+ *
+ * The service's own 15-second tick ([tick]) does the same middle two, in case the phone delays alarms.
+ *
+ * Deliberately not setAlarmClock: that stops the whole phone entering Doze and takes over the lock
+ * screen's "next alarm".
  */
 object Watchdog {
 
-    private const val PERIOD_MS = 10 * 60_000L
+    private const val PERIOD_MS = 60_000L
+    private const val CHECKS_BEFORE_WARNING = 5
 
-    /** Missed checks in a row before the user is told. */
-    private const val CHECKS_BEFORE_WARNING = 2
-
-    fun schedule(context: Context) {
+    fun schedule(context: Context, delayMs: Long = PERIOD_MS) {
         val am = context.systemService<AlarmManager>()
         val intent = PendingIntent.getBroadcast(
-            context, 0, Intent(context, WatchdogReceiver::class.java),
+            context, 0,
+            Intent(context, WatchdogReceiver::class.java).addFlags(Intent.FLAG_RECEIVER_FOREGROUND),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val at = SystemClock.elapsedRealtime() + PERIOD_MS
+        val at = SystemClock.elapsedRealtime() + delayMs
         try {
             if (Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms()) {
                 am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, intent)
@@ -36,35 +41,54 @@ object Watchdog {
             try {
                 am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, intent)
             } catch (e2: Exception) {
-                // The app still works; it just won't check on itself.
+                Diary.add(context, "Couldn't set the one-minute check: ${e2.javaClass.simpleName}")
             }
         }
     }
 
-    fun check(context: Context) {
+    /** The one-minute alarm. [done] is called when the backup poll has finished. */
+    fun check(context: Context, done: () -> Unit) {
         schedule(context)
-        if (!Link.isConfigured) return
+        if (!Link.isConfigured) {
+            done()
+            return
+        }
+        Diary.stillAlive(context)
         LinkService.start(context)
         Relay.checkHealth(context)
-        val prefs = Prefs(context)
-        when {
-            Relay.state == Relay.State.CONNECTED -> {
-                prefs.missedChecks = 0
-                Notifier.clearProblem(context)
-            }
-            !Relay.hasInternet(context) -> prefs.missedChecks = 0 // nothing to fix on the phone
-            else -> {
-                prefs.missedChecks += 1
-                Relay.reconnectNow()
-                if (prefs.missedChecks >= CHECKS_BEFORE_WARNING) {
-                    Notifier.postProblem(
-                        context,
-                        "MT5 PC Alarm isn't connected",
-                        "The phone has internet but can't stay connected, so alerts from your PC may not ring. " +
-                            "Tap to open the app, then check the Phone setup guide.",
-                    )
-                }
-            }
+        Relay.poll(context, minGapMs = 20_000L) {
+            warnIfCutOff(context)
+            done()
         }
+    }
+
+    /** The service's tick. */
+    fun tick(context: Context) {
+        Relay.checkHealth(context)
+        Relay.poll(context, minGapMs = PERIOD_MS)
+    }
+
+    private fun warnIfCutOff(context: Context) {
+        val prefs = Prefs(context)
+        if (Relay.streamIsFresh() || Relay.backupWorks()) {
+            if (prefs.missedChecks >= CHECKS_BEFORE_WARNING) Diary.add(context, "Getting through again")
+            if (prefs.missedChecks > 0) prefs.missedChecks = 0
+            Notifier.clearProblem(context)
+            return
+        }
+        prefs.missedChecks += 1
+        if (prefs.missedChecks < CHECKS_BEFORE_WARNING) return
+        if (prefs.missedChecks == CHECKS_BEFORE_WARNING) {
+            Diary.add(context, "Cut off for $CHECKS_BEFORE_WARNING min (${Relay.lastError ?: "no answer"})")
+        }
+        val why = when {
+            Relay.isBlocked(context) ->
+                "The phone is blocking this app's internet, probably to save battery. Tap, then open the Phone setup guide."
+            !Relay.hasInternet(context) ->
+                "The phone has no internet. Alerts from your PC will ring when it's back."
+            else ->
+                "The phone has internet but can't reach the relay. Tap to open the app."
+        }
+        Notifier.postProblem(context, "MT5 alerts can't reach this phone right now", why)
     }
 }

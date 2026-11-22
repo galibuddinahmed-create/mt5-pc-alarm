@@ -64,7 +64,7 @@ class SetupActivity : Activity() {
             "Turn off optimisation" to { requestBatteryExemption() })
         if (Build.VERSION.SDK_INT == 31 || Build.VERSION.SDK_INT == 32) {
             step(n++, "Allow alarms & reminders",
-                "Lets the app check its connection every 10 minutes, even while the phone sleeps.",
+                "Lets the app check its connection every minute, even while the phone sleeps.",
                 { canScheduleExactAlarms() },
                 "Open the setting" to { openExactAlarmSettings() })
         }
@@ -76,9 +76,17 @@ class SetupActivity : Activity() {
                 null,
                 "Open Autostart" to { openXiaomiAutostart() })
             step(n++, "Battery saver: No restrictions",
-                "On the App info screen tap “Battery saver” (or “Battery”) and choose “No restrictions”.",
+                "The most important step. Choose “No restrictions”. “Battery saver (recommended)” stops alarms " +
+                    "when the battery is low.",
                 null,
-                "Open App info" to { openAppDetails() })
+                "Open the setting" to { openXiaomiAppBattery() },
+                "Open App info instead" to { openAppDetails() })
+            step(n++, "The phone's own battery saver",
+                "Battery saver can stay in use. In its settings, if you see options to switch off mobile data " +
+                    "or Wi-Fi, or to clear memory, when the phone locks, set them to “Never”. Don't use Ultra " +
+                    "battery saver: it shuts down every app like this one.",
+                null,
+                "Open battery settings" to { openBatterySettings() })
             step(n++, "Pop-up and lock screen",
                 "Tap “MT5 alarms” and switch on Floating notifications and Lock screen notifications, so you " +
                     "can tap “Stop alarm” straight away. Xiaomi turns these off for new apps.",
@@ -96,6 +104,11 @@ class SetupActivity : Activity() {
                 "Open App info" to { openAppDetails() })
         }
 
+        step(n++, "Allow internet in the background",
+            "Switch on background data and “Unrestricted data” (or “Allow while Data saver is on”). If there " +
+                "is “Restrict data usage”, leave both Wi-Fi and mobile data allowed.",
+            null,
+            "Open data settings" to { openDataSettings() })
         step(n++, "Turn up the alarm volume",
             "The alarm rings like an alarm clock, at your phone's alarm volume – even on silent. Make sure the " +
                 "alarm volume slider isn't at zero.",
@@ -251,6 +264,25 @@ class SetupActivity : Activity() {
         if (!tryStart(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))) {
             openAppDetails()
         }
+    }
+
+    private fun openXiaomiAppBattery() {
+        val intent = Intent()
+            .setComponent(ComponentName("com.miui.powerkeeper", "com.miui.powerkeeper.ui.HiddenAppsConfigActivity"))
+            .putExtra("package_name", packageName)
+            .putExtra("package_label", getString(R.string.app_name))
+        if (!tryStart(intent)) openAppDetails()
+    }
+
+    private fun openBatterySettings() {
+        if (!tryStart(Intent(Intent.ACTION_POWER_USAGE_SUMMARY))) {
+            tryStart(Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS))
+        }
+    }
+
+    private fun openDataSettings() {
+        val intent = Intent(Settings.ACTION_IGNORE_BACKGROUND_DATA_RESTRICTIONS_SETTINGS, Uri.parse("package:$packageName"))
+        if (!tryStart(intent)) openAppDetails()
     }
 
     private fun openSoundSettings() {

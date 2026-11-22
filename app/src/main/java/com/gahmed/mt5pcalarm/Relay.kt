@@ -3,13 +3,16 @@ package com.gahmed.mt5pcalarm
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 
 /** The private link to the PC: built into the app from the same values as the PC's link.txt. */
 object Link {
@@ -20,11 +23,16 @@ object Link {
 }
 
 /**
- * Keeps one long-lived connection to the relay (ntfy.sh) open, on a background thread, while
- * [LinkService] runs. The relay passes on whatever the PC bridge sends to our private topic; it
- * also sends a "keepalive" every 45 seconds, so silence for two minutes means the connection is
- * dead and gets replaced. After any reconnect it first fetches what was sent meanwhile (the relay
- * keeps messages for 12 hours), so nothing is lost while the phone was offline.
+ * Gets what the PC sends to our private topic on the relay (ntfy.sh), two independent ways:
+ *
+ * - **The stream**: one long-lived connection that delivers within a second. The relay sends a keepalive
+ *   every 45 seconds, so [SILENT_MS] without a line means it's dead, however open it looks. A dead or stuck
+ *   attempt is abandoned (a new thread takes over); it is never waited for.
+ * - **The backup poll** ([poll]): a short request every minute for anything sent since the last message.
+ *   It's how an alert still arrives while the stream is broken by battery saving.
+ *
+ * All timing uses elapsedRealtime, which keeps counting while the phone sleeps; socket and Thread timeouts
+ * don't, which is why [checkHealth] judges the connection itself. The relay keeps messages for 12 hours.
  */
 object Relay {
 
@@ -34,68 +42,160 @@ object Relay {
     var state = State.OFF
         private set
 
-    /** When the relay last sent anything, keepalives included (epoch ms). */
-    @Volatile
-    var lastContact = 0L
-        private set
-
-    /** Why the last connection attempt failed, for the status line. */
+    /** Why the last connection attempt failed, for the diagnostic report. */
     @Volatile
     var lastError: String? = null
         private set
 
+    /** The phone has internet, but Android or HyperOS keeps this app from using it. */
+    @Volatile
+    private var blockedByPhone = false
+
+    /** No stream line for this long = dead (keepalives come every 45 seconds). */
+    const val SILENT_MS = 75_000L
+
+    private const val CONNECT_STUCK_MS = 30_000L
+    private const val WAIT_STUCK_MS = 90_000L
     private const val READ_TIMEOUT_MS = 120_000
-    private const val CONNECT_TIMEOUT_MS = 20_000
-    private val RETRY_SECONDS = longArrayOf(2, 5, 10, 30, 60)
+    private const val CONNECT_TIMEOUT_MS = 15_000
+    private const val POLL_TIMEOUT_MS = 12_000
+    private const val POLL_STUCK_MS = 30_000L
+
+    /** A poll that worked this recently means alerts are getting through, if up to a minute late. */
+    private const val POLL_FRESH_MS = 100_000L
+
+    /** Asked for again on every request, so nothing falls between two requests; ids are de-duplicated. */
+    private const val OVERLAP_SECONDS = 120L
+
+    private val RETRY_SECONDS = longArrayOf(2, 3, 5, 10, 20, 30)
 
     private val main = Handler(Looper.getMainLooper())
-    /** Released to cut a wait between connection attempts short. */
     private val wakeUp = Semaphore(0)
-    private var thread: Thread? = null
+    private val receiveLock = Any()
+    private var seen: AlertRules.SeenIds? = null
 
+    /** Each stream thread works for one generation and leaves as soon as that isn't current. */
     @Volatile
-    private var running = false
+    private var generation = 0
+    private var streamThread: Thread? = null
 
     @Volatile
     private var connection: HttpURLConnection? = null
 
     @Volatile
+    private var stateSince = 0L
+
+    @Volatile
+    private var lastLine = 0L
+
+    @Volatile
+    private var lastPollOk = 0L
+
+    @Volatile
+    private var lastPollStart = 0L
+
+    @Volatile
+    private var pollRunning = false
+
+    @Volatile
+    private var failures = 0
+
+    @Volatile
     private var connectedNetwork: Network? = null
     private var networkCallbackRegistered = false
 
+    private fun now() = SystemClock.elapsedRealtime()
+
+    fun streamIsFresh(): Boolean = state == State.CONNECTED && now() - lastLine <= SILENT_MS
+
+    fun backupWorks(): Boolean = lastPollOk > 0 && now() - lastPollOk <= POLL_FRESH_MS
+
     fun start(context: Context) {
-        val app = context.applicationContext
         if (!Link.isConfigured) return
+        val app = context.applicationContext
         registerNetworkCallback(app)
         synchronized(this) {
-            // A thread that was told to stop but hasn't finished yet carries on instead.
-            running = true
-            if (thread?.isAlive == true) return
-            thread = Thread({ loop(app) }, "relay").apply {
-                isDaemon = true
-                start()
-            }
+            if (streamThread?.isAlive == true) return
+            launchStream(app)
         }
     }
 
     fun stop() {
-        running = false
-        connection?.disconnect()
-        wakeUp.release()
-    }
-
-    /** Drops the current connection (if any) and connects again straight away. */
-    fun reconnectNow() {
-        connection?.disconnect()
-        wakeUp.release()
-    }
-
-    /** Called by the watchdog: replaces a connection that has gone silent. */
-    fun checkHealth(context: Context) {
-        if (state == State.CONNECTED && System.currentTimeMillis() - lastContact > READ_TIMEOUT_MS + 30_000) {
-            reconnectNow()
+        synchronized(this) {
+            generation++
+            streamThread = null
+            abandonConnection()
         }
-        if (thread?.isAlive != true) start(context)
+        wakeUp.release()
+        setState(State.OFF)
+    }
+
+    /** Abandons the current attempt, whatever it's stuck in, and connects afresh. */
+    fun restart(context: Context, why: String) {
+        if (!Link.isConfigured) return
+        val app = context.applicationContext
+        synchronized(this) {
+            abandonConnection()
+            launchStream(app)
+        }
+        wakeUp.release()
+        Diary.add(app, "Reconnecting: $why")
+    }
+
+    /** Starts the stream if needed and replaces it if it's dead or stuck. */
+    fun checkHealth(context: Context) {
+        start(context)
+        val inState = now() - stateSince
+        when (state) {
+            State.CONNECTED ->
+                if (now() - lastLine > SILENT_MS) restart(context, "nothing heard for ${(now() - lastLine) / 1000} s")
+            State.CONNECTING -> if (inState > CONNECT_STUCK_MS) restart(context, "connecting got stuck")
+            State.WAITING -> if (inState > WAIT_STUCK_MS) restart(context, "retry timer was held up")
+            State.OFF -> Unit
+        }
+    }
+
+    /** Fetches anything sent since the last message, unless that was done less than [minGapMs] ago. */
+    fun poll(context: Context, minGapMs: Long = 0L, done: (() -> Unit)? = null) {
+        val app = context.applicationContext
+        val started = now()
+        val stillRunning = pollRunning && started - lastPollStart < POLL_STUCK_MS
+        val tooSoon = lastPollStart > 0 && started - lastPollStart < minGapMs
+        if (!Link.isConfigured || stillRunning || tooSoon) {
+            done?.invoke()
+            return
+        }
+        pollRunning = true
+        lastPollStart = started
+        val wake = wakeLock(app, "poll").apply { acquire(POLL_STUCK_MS) }
+        thread(isDaemon = true, name = "relay-poll") {
+            var conn: HttpURLConnection? = null
+            try {
+                conn = open(requestUrl(Prefs(app), poll = true), POLL_TIMEOUT_MS)
+                if (conn.responseCode != 200) throw IllegalStateException("relay answered ${conn.responseCode}")
+                conn.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                    reader.forEachLine { receive(app, it) }
+                }
+                lastPollOk = now()
+                blockedByPhone = false
+            } catch (e: Exception) {
+                lastError = describe(e)
+            } finally {
+                conn?.disconnect()
+                // A newer poll may have taken over from this one if it got stuck.
+                if (lastPollStart == started) pollRunning = false
+                Events.changed()
+                // The message handling posted above runs first, on its own wake lock.
+                done?.let { finished -> main.post { finished() } }
+                if (wake.isHeld) {
+                    try {
+                        wake.release()
+                    } catch (e: RuntimeException) {
+                        // Its time ran out just now.
+                    }
+                }
+            }
+        }
     }
 
     fun hasInternet(context: Context): Boolean = try {
@@ -104,43 +204,79 @@ object Relay {
         true
     }
 
-    private fun loop(context: Context) {
-        val prefs = Prefs(context)
-        val seen = AlertRules.SeenIds(prefs.seenIds)
-        var failures = 0
-        while (running) {
+    /** True when there is internet and the phone is keeping it from this app (Android then reports none). */
+    @Suppress("DEPRECATION")
+    fun isBlocked(context: Context): Boolean = blockedByPhone || try {
+        val cm = context.systemService<ConnectivityManager>()
+        cm.activeNetwork == null && cm.allNetworks.any {
+            cm.getNetworkCapabilities(it)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+        }
+    } catch (e: Exception) {
+        false
+    }
+
+    // --- The stream ---------------------------------------------------------------------
+
+    /** Call while holding this object's lock. */
+    private fun launchStream(app: Context) {
+        val mine = ++generation
+        wakeUp.drainPermits()
+        setState(State.CONNECTING)
+        stateSince = now()
+        streamThread = thread(isDaemon = true, name = "relay-$mine") { streamLoop(app, mine) }
+    }
+
+    private fun abandonConnection() {
+        val old = connection ?: return
+        connection = null
+        // Closing a socket can block, and isn't allowed on the main thread.
+        thread(isDaemon = true, name = "relay-close") {
+            try {
+                old.disconnect()
+            } catch (e: Exception) {
+                // It's being thrown away anyway.
+            }
+        }
+    }
+
+    private fun streamLoop(app: Context, mine: Int) {
+        fun current() = mine == generation
+        val prefs = Prefs(app)
+        while (current()) {
             setState(State.CONNECTING)
-            wakeUp.drainPermits() // wake-ups from before this attempt are used up by it
             var conn: HttpURLConnection? = null
             try {
                 if (prefs.linkedSince == 0L) prefs.linkedSince = System.currentTimeMillis()
-                conn = (URL(streamUrl(prefs)).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = CONNECT_TIMEOUT_MS
-                    readTimeout = READ_TIMEOUT_MS
-                    setRequestProperty("User-Agent", "MT5PcAlarm/" + BuildConfig.VERSION_NAME)
-                }
+                conn = open(requestUrl(prefs, poll = false), READ_TIMEOUT_MS)
+                if (!current()) break
                 connection = conn
-                connectedNetwork = try {
-                    context.systemService<ConnectivityManager>().activeNetwork
-                } catch (e: Exception) {
-                    null
-                }
+                connectedNetwork = app.systemService<ConnectivityManager>().activeNetwork
                 if (conn.responseCode != 200) throw IllegalStateException("relay answered ${conn.responseCode}")
                 conn.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
-                    while (running) {
+                    while (current()) {
                         val line = reader.readLine() ?: break
-                        handleLine(context, prefs, seen, line)
+                        if (!current()) break
+                        lastLine = now()
+                        if (state != State.CONNECTED) {
+                            blockedByPhone = false
+                            lastError = null
+                            setState(State.CONNECTED)
+                            Diary.add(app, "Connected")
+                        }
                         failures = 0
+                        receive(app, line)
                     }
                 }
-                lastError = null
             } catch (e: Exception) {
-                if (running) lastError = e.javaClass.simpleName
+                if (current()) {
+                    lastError = describe(e)
+                    if (failures == 0) Diary.add(app, "Connection failed: ${describe(e)}")
+                }
             } finally {
-                connection = null
+                if (connection === conn) connection = null
                 conn?.disconnect()
             }
-            if (!running) break
+            if (!current()) break
             setState(State.WAITING)
             val delay = RETRY_SECONDS[failures.coerceAtMost(RETRY_SECONDS.size - 1)]
             failures++
@@ -150,61 +286,100 @@ object Relay {
                 // Go again.
             }
         }
-        setState(State.OFF)
     }
 
-    /** Everything since the last message we got (the relay keeps 12 hours), or the last 35 minutes the first time. */
-    private fun streamUrl(prefs: Prefs): String {
-        val base = Link.RELAY + Link.topic + "/json"
+    private fun open(url: String, readTimeoutMs: Int): HttpURLConnection =
+        (URL(url).openConnection() as HttpURLConnection).apply {
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = readTimeoutMs
+            useCaches = false
+            // Never reuse a pooled socket: after battery saving cuts it off, it looks fine and is dead.
+            setRequestProperty("Connection", "close")
+            setRequestProperty("User-Agent", "MT5PcAlarm/" + BuildConfig.VERSION_NAME)
+        }
+
+    private fun requestUrl(prefs: Prefs, poll: Boolean): String {
+        val base = Link.RELAY + Link.topic + "/json?" + if (poll) "poll=1&" else ""
         val last = prefs.lastMessageTime
+        // The very first time: the last 35 minutes, to pick up the PC's latest check-in.
+        if (last <= 0) return base + "since=35m"
         val oldest = System.currentTimeMillis() / 1000 - 12 * 3600
-        return if (last > 0) "$base?since=${maxOf(last, oldest)}" else "$base?since=35m"
+        return base + "since=${maxOf(last - OVERLAP_SECONDS, oldest)}"
     }
 
-    private fun handleLine(context: Context, prefs: Prefs, seen: AlertRules.SeenIds, raw: String) {
+    /** A line from either way in. Each message is acted on once, and only then remembered as done. */
+    private fun receive(app: Context, raw: String) {
         val line = RelayLine.parse(raw) ?: return
-        lastContact = System.currentTimeMillis()
-        when (line.event) {
-            "open" -> setState(State.CONNECTED)
-            "message" -> {
-                if (state != State.CONNECTED) setState(State.CONNECTED)
-                if (!seen.add(line.id)) return
-                prefs.seenIds = seen.serialize()
-                if (line.time > prefs.lastMessageTime) prefs.lastMessageTime = line.time
-                val json = Link.crypto?.open(line.message) ?: return // not from our PC: ignore
-                val message = Payload.parse(json) ?: return
-                // Keep the phone awake while the alarm starts.
-                val wake = context.systemService<PowerManager>()
-                    .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "mt5pcalarm:message")
-                wake.acquire(10_000L)
-                main.post { Inbox.handle(context, message, line.time * 1000) }
+        if (line.event != "message") return
+        synchronized(receiveLock) {
+            val prefs = Prefs(app)
+            val ids = seen ?: AlertRules.SeenIds(prefs.seenIds).also { seen = it }
+            if (!ids.add(line.id)) return
+            val saved = ids.serialize()
+            val message = Link.crypto?.open(line.message)?.let { Payload.parse(it) }
+            val wake = wakeLock(app, "message").apply { acquire(30_000L) }
+            main.post {
+                try {
+                    if (message != null) Inbox.handle(app, message, line.time * 1000)
+                } finally {
+                    // Saved only now: if the phone kills the app before this, the alert is fetched again.
+                    prefs.seenIds = saved
+                    if (line.time > prefs.lastMessageTime) prefs.lastMessageTime = line.time
+                    // The alarm's player holds its own wake lock; this covers getting there.
+                    main.postDelayed({ if (wake.isHeld) wake.release() }, 5_000L)
+                }
             }
         }
     }
 
+    private fun wakeLock(app: Context, tag: String): PowerManager.WakeLock =
+        app.systemService<PowerManager>().newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "mt5pcalarm:$tag").apply {
+            setReferenceCounted(false)
+        }
+
+    private fun describe(e: Exception): String =
+        e.javaClass.simpleName + (e.message?.let { ": " + it.replace(Link.topic, "…").take(90) } ?: "")
+
     private fun setState(newState: State) {
         if (state == newState) return
         state = newState
-        if (newState == State.CONNECTED) lastError = null
+        stateSince = now()
         Events.changed()
     }
 
-    /** A new network (e.g. Wi-Fi ↔ mobile data): the old connection is dead, so connect again now. */
-    private fun registerNetworkCallback(context: Context) {
+    /** A new or unblocked network: whatever was open is dead, so connect and fetch at once. */
+    private fun registerNetworkCallback(app: Context) {
         if (networkCallbackRegistered) return
         networkCallbackRegistered = true
         try {
-            context.systemService<ConnectivityManager>().registerDefaultNetworkCallback(
+            app.systemService<ConnectivityManager>().registerDefaultNetworkCallback(
                 object : ConnectivityManager.NetworkCallback() {
                     override fun onAvailable(network: Network) {
-                        when (state) {
-                            State.WAITING -> reconnectNow()
-                            State.CONNECTED -> if (network != connectedNetwork) reconnectNow()
-                            else -> Unit
+                        val changed = when (state) {
+                            State.WAITING -> true
+                            State.CONNECTED -> network != connectedNetwork
+                            else -> false
+                        }
+                        if (changed) {
+                            restart(app, "network changed")
+                            poll(app)
                         }
                     }
 
+                    override fun onBlockedStatusChanged(network: Network, blocked: Boolean) {
+                        if (blocked == blockedByPhone) return
+                        blockedByPhone = blocked
+                        Diary.add(app, if (blocked) "The phone BLOCKED this app's internet" else "Internet unblocked")
+                        if (!blocked) {
+                            restart(app, "internet unblocked")
+                            poll(app)
+                        }
+                        Events.changed()
+                    }
+
                     override fun onLost(network: Network) {
+                        blockedByPhone = false
+                        Diary.add(app, "Lost the network")
                         Events.changed()
                     }
                 }

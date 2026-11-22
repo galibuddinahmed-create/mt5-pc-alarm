@@ -7,6 +7,7 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.RingtoneManager
+import android.media.ToneGenerator
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -28,6 +29,9 @@ object Ringer {
     private var appContext: Context? = null
     private val cutOff = Runnable { appContext?.let { stop(it) } }
     private var player: MediaPlayer? = null
+
+    /** Built-in beeps, for when no alarm sound can be played (e.g. before the first unlock after a restart). */
+    private var tone: ToneGenerator? = null
     private var focusRequest: AudioFocusRequest? = null
     private var vibrator: Vibrator? = null
 
@@ -52,16 +56,57 @@ object Ringer {
         isRinging = true
         Notifier.manager(app).notify(Notifier.ID_RINGING, notification(app))
 
-        if (player == null) {
-            player = createPlayer(app)?.also {
-                requestFocus(app)
-                it.start()
-            }
-        }
+        // Keeps Android from freezing the app mid-ring if the phone had stopped the service.
+        LinkService.start(app)
+        ensureSound(app)
         if (prefs.vibrate) startVibrating(app)
         handler.removeCallbacks(cutOff)
         handler.postDelayed(cutOff, prefs.ringSeconds * 1000L)
         Events.changed()
+    }
+
+    private fun ensureSound(app: Context) {
+        if (tone != null) return
+        player?.let {
+            val playing = try {
+                it.isPlaying
+            } catch (e: IllegalStateException) {
+                false
+            }
+            if (playing) return
+            releasePlayer(app)
+        }
+        requestFocus(app)
+        val created = createPlayer(app)
+        if (created != null) {
+            try {
+                created.setOnErrorListener { failed, _, _ ->
+                    if (player === failed) {
+                        player = null
+                        failed.release()
+                        if (isRinging) startTone(app)
+                    }
+                    true
+                }
+                created.start()
+                player = created
+                return
+            } catch (e: Exception) {
+                created.release()
+            }
+        }
+        startTone(app)
+    }
+
+    private fun startTone(app: Context) {
+        try {
+            tone = ToneGenerator(AudioManager.STREAM_ALARM, ToneGenerator.MAX_VOLUME).also {
+                it.startTone(ToneGenerator.TONE_CDMA_EMERGENCY_RINGBACK, Prefs(app).ringSeconds * 1000)
+            }
+            Diary.add(app, "Alarm sound unavailable: used the built-in beeps")
+        } catch (e: RuntimeException) {
+            Diary.add(app, "Couldn't play any alarm sound: ${e.javaClass.simpleName}")
+        }
     }
 
     fun stop(context: Context) {
@@ -71,6 +116,9 @@ object Ringer {
         if (!isRinging) return
         handler.removeCallbacks(cutOff)
         releasePlayer(app)
+        tone?.release()
+        tone = null
+        dropFocus(app)
         vibrator?.cancel()
         vibrator = null
         isRinging = false
@@ -118,6 +166,10 @@ object Ringer {
             // Already stopped.
         }
         current.release()
+        dropFocus(context)
+    }
+
+    private fun dropFocus(context: Context) {
         focusRequest?.let { context.systemService<AudioManager>().abandonAudioFocusRequest(it) }
         focusRequest = null
     }

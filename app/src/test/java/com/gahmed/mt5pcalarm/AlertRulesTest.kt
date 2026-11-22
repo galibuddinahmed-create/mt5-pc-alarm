@@ -20,7 +20,8 @@ class AlertRulesTest {
         quiet: Boolean = false,
         muted: Boolean = false,
         since: Long = linkedSince,
-    ) = AlertRules.outcome(alert, now, since, alarms, quiet, muted)
+        onSince: Long = now, // by default: the phone was off when the alert fired
+    ) = AlertRules.outcome(alert, now, since, alarms, quiet, muted, onSince)
 
     @Test
     fun freshAlertRings() {
@@ -29,10 +30,21 @@ class AlertRulesTest {
     }
 
     @Test
-    fun lateAlertStillRingsUpTo15Minutes() {
+    fun alertFromWhileThePhoneWasOffRingsUpTo15Minutes() {
         assertEquals(Outcome.LATE, outcome(alert(5 * 60_000L)))
         assertEquals(Outcome.LATE, outcome(alert(15 * 60_000L)))
         assertEquals(Outcome.TOO_OLD, outcome(alert(15 * 60_000L + 1)))
+    }
+
+    @Test
+    fun alertFromWhileThePhoneWasOnRingsHoweverLate() {
+        val longAgo = now - 48 * 3_600_000L
+        val hour = 3_600_000L
+        assertEquals(Outcome.LATE, outcome(alert(20 * 60_000L), onSince = longAgo, since = longAgo))
+        assertEquals(Outcome.LATE, outcome(alert(11 * hour), onSince = longAgo, since = longAgo))
+        assertEquals(Outcome.TOO_OLD, outcome(alert(12 * hour + 1), onSince = longAgo, since = longAgo))
+        assertEquals(Outcome.TOO_OLD, outcome(alert(2 * hour), onSince = longAgo)) // before the app connected
+        assertEquals(Outcome.QUIET, outcome(alert(20 * 60_000L), onSince = longAgo, quiet = true))
     }
 
     @Test

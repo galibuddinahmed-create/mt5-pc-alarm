@@ -5,8 +5,8 @@ import java.time.LocalTime
 /** What happened with an alert from the PC. */
 enum class Outcome(val label: String, val rings: Boolean) {
     RANG("⏰ Rang the alarm", true),
-    LATE("⏰ Rang late – the phone or PC was offline for a bit", true),
-    TOO_OLD("⌛ Didn't ring – it's from before the app connected, or reached the phone over 15 minutes late", false),
+    LATE("⏰ Rang late – it couldn't get to the phone when it fired", true),
+    TOO_OLD("⌛ Didn't ring – it's from before the app connected, or from while the phone was off", false),
     QUIET("🌙 Quiet hours – didn't ring", false),
     OFF("🔕 Alarms switched off – didn't ring", false),
     MUTED("🔕 This MT5 is switched off in Settings – didn't ring", false),
@@ -16,8 +16,11 @@ enum class Outcome(val label: String, val rings: Boolean) {
 /** The rules for when an alert rings, kept free of Android so they can be unit-tested. */
 object AlertRules {
 
-    /** An alert older than this when it reaches the phone is listed but doesn't ring. */
-    const val MAX_AGE_MS = 15 * 60_000L
+    /** An alert from while the phone was switched off only rings if it's newer than this. */
+    const val MAX_AGE_WHILE_OFF_MS = 15 * 60_000L
+
+    /** An alert from while the phone was on rings however late, as far back as the relay keeps them. */
+    const val MAX_AGE_MS = 12 * 60 * 60_000L
 
     /** Older than this, a ring is marked as late. */
     const val LATE_MS = 2 * 60_000L
@@ -30,10 +33,13 @@ object AlertRules {
         alarmsEnabled: Boolean,
         quiet: Boolean,
         muted: Boolean,
+        /** When the phone was last switched on (epoch ms). */
+        phoneOnSince: Long,
     ): Outcome {
         val age = now - alert.time
+        val maxAge = if (alert.time >= phoneOnSince) MAX_AGE_MS else MAX_AGE_WHILE_OFF_MS
         return when {
-            age > MAX_AGE_MS || alert.time < linkedSince - 60_000L -> Outcome.TOO_OLD
+            age > maxAge || alert.time < linkedSince - 60_000L -> Outcome.TOO_OLD
             alert.silent -> Outcome.WITH_OTHERS
             alert.test -> if (age > LATE_MS) Outcome.LATE else Outcome.RANG
             !alarmsEnabled -> Outcome.OFF
@@ -59,7 +65,7 @@ object AlertRules {
     }
 
     /** The relay may send a message again after a reconnect; remembers recent ids so it rings once. */
-    class SeenIds(saved: String, private val max: Int = 200) {
+    class SeenIds(saved: String, private val max: Int = 300) {
         private val ids = ArrayDeque(saved.split(',').filter { it.isNotBlank() })
 
         /** True the first time an id is seen. */
