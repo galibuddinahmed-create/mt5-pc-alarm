@@ -401,16 +401,20 @@ def case_update():
     arrived = wait_for(alert_shown, 30) is not None
     stop_alarm()
     time.sleep(2)
-    adb("install", "-r", NEW_APK, timeout=180)
+    installing = time.time()
+    installed = adb("install", "-r", NEW_APK, timeout=180)
+    if "Success" not in installed:
+        record("update from 1.0.6", False, "test error: couldn't install: " + installed[-200:])
+        return
     if not arrived:
         record("update from 1.0.6", False, "test error: the old version didn't get its alert")
         return
-    if wait_for(lambda: bool(relay.live_streams()), 60) is None:
+    # Not live_streams(): the old version's connection looks open for a while after the update killed it.
+    if wait_for(lambda: any(t > installing and kind == "stream" for t, kind in list(relay.requests)), 120) is None:
         record("update from 1.0.6", False, "didn't reconnect by itself")
         return
-    time.sleep(3)
-    saved = sh(f"cat /data/user_de/0/{APP}/shared_prefs/mt5_pc_alarm.xml")
-    if before not in saved:
+    kept = wait_for(lambda: before in sh(f"cat /data/user_de/0/{APP}/shared_prefs/mt5_pc_alarm.xml"), 20)
+    if kept is None:
         record("update from 1.0.6", False, "the saved settings and alert list were lost")
         return
     if alert_shown():
