@@ -1,0 +1,385 @@
+"""Does an alert from the PC ring the phone when Android is saving battery?
+
+Runs on an Android emulator against a fake ntfy relay on this machine (the app is built with a throwaway
+key and LINK_RELAY=http://10.0.2.2:8765/), so the real topic and the owner's phone are never involved.
+
+Every case: put the phone in a hostile state (15%, battery saver, screen off, deep Doze, ...), send a
+sealed alert the way the PC does, and time how long until the alarm sound is really playing.
+"""
+import base64
+import hashlib
+import hmac
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+APP = "com.gahmed.mt5pcalarm"
+TOPIC = os.environ["LINK_TOPIC"]
+SECRET = base64.b64decode(os.environ["LINK_KEY"])
+PORT = 8765
+KEEPALIVE_S = 45  # what ntfy.sh really uses (measured 2026-11-22)
+
+out = Path("reliability-out")
+out.mkdir(exist_ok=True)
+results = []
+
+
+# ---- the fake relay ---------------------------------------------------------------------------
+
+class Relay:
+    def __init__(self):
+        self.lock = threading.Condition()
+        self.messages = []
+        self.streams = []
+        self.requests = []
+        self.hang_next_stream = False
+
+    def publish(self, body):
+        with self.lock:
+            self.messages.append({
+                "id": os.urandom(6).hex(), "time": int(time.time()), "event": "message",
+                "topic": TOPIC, "message": body,
+            })
+            self.lock.notify_all()
+
+    def live_streams(self):
+        return [s for s in self.streams if s["alive"] and not s["silent"]]
+
+    def silence_streams(self):
+        """The connection looks open to the phone, but nothing will ever arrive on it again."""
+        with self.lock:
+            for s in self.streams:
+                s["silent"] = True
+
+    def close_streams(self):
+        with self.lock:
+            for s in self.streams:
+                s["close"] = True
+            self.lock.notify_all()
+
+
+relay = Relay()
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):
+        pass
+
+    def chunk(self, event):
+        data = (json.dumps(event) + "\n").encode()
+        self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data))
+        self.wfile.flush()
+
+    def do_GET(self):
+        url = urlparse(self.path)
+        query = parse_qs(url.query)
+        poll = query.get("poll", ["0"])[0] == "1"
+        since = query.get("since", ["0"])[0]
+        since = time.time() - int(since[:-1]) * 60 if since.endswith("m") else float(since)
+        relay.requests.append((time.time(), "poll" if poll else "stream"))
+        if not poll and relay.hang_next_stream:
+            relay.hang_next_stream = False
+            time.sleep(1500)  # accepted, never answered
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-ndjson")
+        self.send_header("Transfer-Encoding", "chunked")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
+        me = {"alive": True, "silent": False, "close": False}
+        try:
+            if not poll:
+                relay.streams.append(me)
+                self.chunk({"id": os.urandom(4).hex(), "time": int(time.time()), "event": "open", "topic": TOPIC})
+            sent = 0
+            quiet_since = time.time()
+            while True:
+                with relay.lock:
+                    if not poll and sent >= len(relay.messages) and not me["close"]:
+                        relay.lock.wait(1)
+                    new = relay.messages[sent:]
+                    sent += len(new)
+                if me["close"]:
+                    break
+                if me["silent"]:
+                    time.sleep(1)
+                    continue
+                for m in new:
+                    if m["time"] >= int(since):
+                        self.chunk(m)
+                        quiet_since = time.time()
+                if poll:
+                    break
+                if time.time() - quiet_since >= KEEPALIVE_S:
+                    self.chunk({"id": os.urandom(4).hex(), "time": int(time.time()), "event": "keepalive"})
+                    quiet_since = time.time()
+            self.wfile.write(b"0\r\n\r\n")
+        except OSError:
+            pass
+        finally:
+            me["alive"] = False
+
+
+def seal(text):
+    enc = hmac.new(SECRET, b"mt5pcalarm-enc", hashlib.sha256).digest()
+    mac = hmac.new(SECRET, b"mt5pcalarm-mac", hashlib.sha256).digest()
+    iv = os.urandom(16)
+    ct = subprocess.run(
+        ["openssl", "enc", "-aes-256-cbc", "-K", enc.hex(), "-iv", iv.hex()],
+        input=text.encode(), capture_output=True, check=True,
+    ).stdout
+    body = iv + ct
+    return "m1." + base64.b64encode(body + hmac.new(mac, body, hashlib.sha256).digest()).decode()
+
+
+def send_alert(label):
+    now = int(time.time() * 1000)
+    relay.publish(seal(json.dumps({
+        "v": 1, "type": "alerts", "sent": now,
+        "alerts": [{"time": now, "terminal": "Emulator MT5", "source": "", "text": label}],
+    })))
+
+
+# ---- the phone --------------------------------------------------------------------------------
+
+def adb(*args, timeout=90):
+    try:
+        done = subprocess.run(["adb", *args], capture_output=True, timeout=timeout)
+        return (done.stdout + done.stderr).decode("utf-8", "replace")
+    except subprocess.TimeoutExpired:
+        return ""
+
+
+def sh(command):
+    return adb("shell", command)
+
+
+def wait_for(condition, seconds, every=1.0):
+    start = time.time()
+    while time.time() - start < seconds:
+        if condition():
+            return time.time() - start
+        time.sleep(every)
+    return None
+
+
+def alarm_sounding():
+    return any(
+        "state:started" in line and "USAGE_ALARM" in line
+        for line in sh("dumpsys audio").splitlines()
+    )
+
+
+def as_root():
+    adb("root")
+    adb("wait-for-device")
+
+
+def wait_boot():
+    adb("wait-for-device", timeout=240)
+    wait_for(lambda: sh("getprop sys.boot_completed").strip() == "1", 300, 3)
+    as_root()
+    sh("settings put global hide_error_dialogs 1")
+
+
+def stop_alarm():
+    sh(f"am broadcast -n {APP}/.StopAlarmReceiver")
+    wait_for(lambda: not alarm_sounding(), 15)
+
+
+def saving_battery(exempt=True, data_saver=False):
+    sh(f"dumpsys deviceidle whitelist {'+' if exempt else '-'}{APP}")
+    sh(f"cmd netpolicy set restrict-background {'true' if data_saver else 'false'}")
+    sh("dumpsys battery unplug")
+    sh("dumpsys battery set level 15")
+    sh("settings put global low_power 1")
+    sh("cmd power set-mode 1")
+    sh("input keyevent KEYCODE_SLEEP")
+    time.sleep(3)
+    for _ in range(5):
+        sh("dumpsys deviceidle force-idle deep")
+        if sh("dumpsys deviceidle get deep").strip() == "IDLE":
+            break
+        time.sleep(3)
+    saver = sh("settings get global low_power").strip()
+    deep = sh("dumpsys deviceidle get deep").strip()
+    print(f"      phone: saver={saver} doze={deep}", flush=True)
+    if saver != "1" or deep != "IDLE":
+        raise RuntimeError("the emulator didn't enter battery saver + deep Doze, so the test would prove nothing")
+
+
+def relaxed():
+    stop_alarm()
+    sh("cmd connectivity set-package-networking-enabled true " + APP)
+    sh("cmd connectivity set-chain3-enabled false")
+    sh("dumpsys deviceidle unforce")
+    sh("cmd power set-mode 0")
+    sh("settings put global low_power 0")
+    sh("dumpsys battery reset")
+    sh("cmd netpolicy set restrict-background false")
+    sh(f"dumpsys deviceidle whitelist +{APP}")
+    sh("input keyevent KEYCODE_WAKEUP")
+    sh("wm dismiss-keyguard")
+    relay.hang_next_stream = False
+    sh(f"am start -n {APP}/.MainActivity")
+    time.sleep(2)
+    sh("input keyevent KEYCODE_HOME")
+    if wait_for(lambda: bool(relay.live_streams()), 100) is None:
+        # A clean start, so one failure doesn't fail every case after it.
+        sh(f"am force-stop {APP}")
+        sh(f"am start -n {APP}/.MainActivity")
+        time.sleep(3)
+        sh("input keyevent KEYCODE_HOME")
+        wait_for(lambda: bool(relay.live_streams()), 60)
+    time.sleep(2)
+
+
+def record(name, ok, detail):
+    results.append((name, ok, detail))
+    print(f"{'PASS' if ok else 'FAIL'}  {name}: {detail}", flush=True)
+    if not ok:
+        slug = re.sub(r"[^a-z0-9]+", "-", name.lower())
+        (out / f"fail-{slug}.txt").write_text(
+            "\n\n########\n".join([
+                sh("dumpsys power"), sh("dumpsys netpolicy"), sh(f"dumpsys activity services {APP}"),
+                sh(f"dumpsys alarm | grep -A8 {APP}"), adb("logcat", "-d", "-t", "1500"),
+            ]),
+            encoding="utf-8",
+        )
+
+
+def expect_ring(name, limit, label=None):
+    took = wait_for(alarm_sounding, limit)
+    record(name, took is not None,
+           f"rang after {took:.1f}s" if took is not None else f"no alarm within {limit}s")
+
+
+def case_saver(name, exempt=True, data_saver=False):
+    relaxed()
+    saving_battery(exempt, data_saver)
+    time.sleep(15)
+    send_alert(name)
+    expect_ring(name, 20)
+
+
+def case_cpu_awake():
+    relaxed()
+    saving_battery()
+    time.sleep(10)
+    locks = [line.strip() for line in sh("dumpsys power").splitlines()
+             if "PARTIAL_WAKE_LOCK" in line and "mt5pcalarm:" in line and "released" not in line]
+    held = [line for line in locks if "DISABLED" not in line and "ACQ=" in line]
+    record("CPU kept awake to hear the PC", bool(held), held[0] if held else "no active wake lock")
+
+
+def case_silent_connection():
+    relaxed()
+    saving_battery()
+    relay.silence_streams()
+    send_alert("silent connection")
+    expect_ring("connection went silent", 90)
+
+
+def case_hung_connect():
+    relaxed()
+    saving_battery()
+    relay.hang_next_stream = True
+    relay.close_streams()
+    time.sleep(8)
+    send_alert("hung reconnect")
+    expect_ring("reconnect got stuck", 90)
+
+
+def case_killed():
+    relaxed()
+    saving_battery()
+    sh(f"am stopservice -n {APP}/.LinkService")
+    time.sleep(2)
+    pid = sh(f"pidof {APP}").strip()
+    if pid:
+        sh(f"kill -9 {pid}")
+    time.sleep(2)
+    send_alert("killed")
+    expect_ring("app killed in battery saver", 120)
+
+
+def case_blocked():
+    relaxed()
+    saving_battery()
+    sh("cmd connectivity set-chain3-enabled true")
+    sh("cmd connectivity set-package-networking-enabled false " + APP)
+    relay.silence_streams()
+    time.sleep(100)
+    send_alert("blocked")
+    time.sleep(20)
+    sh("cmd connectivity set-package-networking-enabled true " + APP)
+    sh("cmd connectivity set-chain3-enabled false")
+    expect_ring("internet cut off for 2 min, then back", 75)
+
+
+def case_reboot():
+    relaxed()
+    adb("reboot")
+    time.sleep(5)
+    wait_boot()
+    sh("dumpsys battery unplug")
+    sh("dumpsys battery set level 15")
+    sh("settings put global low_power 1")
+    sh("input keyevent KEYCODE_SLEEP")
+    send_alert("reboot")
+    expect_ring("restarted on low battery, app never opened", 150)
+
+
+def main():
+    server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    wait_boot()
+    sh(f"pm grant {APP} android.permission.POST_NOTIFICATIONS")
+    sh(f"dumpsys deviceidle whitelist +{APP}")
+    sh("cmd audio set-volume 4 5")
+    sh(f"am start -n {APP}/.MainActivity")
+    if wait_for(lambda: bool(relay.live_streams()), 90) is None:
+        print("FAIL  the app never connected to the test relay", flush=True)
+        (out / "never-connected.txt").write_text(adb("logcat", "-d", "-t", "3000"), encoding="utf-8")
+        return 1
+
+    cases = [
+        lambda: case_saver("15%, battery saver, deep Doze"),
+        lambda: case_saver("same, battery optimisation left on", exempt=False),
+        lambda: case_saver("same, Data saver on too", exempt=True, data_saver=True),
+        case_cpu_awake,
+        case_silent_connection,
+        case_hung_connect,
+        case_killed,
+        case_blocked,
+        case_reboot,
+    ]
+    for case in cases:
+        try:
+            case()
+        except Exception as e:
+            record(getattr(case, "__name__", "case"), False, f"test error: {e}")
+
+    print("\n==== summary", flush=True)
+    for name, ok, detail in results:
+        print(f"{'PASS' if ok else 'FAIL'}  {name}: {detail}", flush=True)
+    print(f"{sum(ok for _, ok, _ in results)} of {len(results)} passed; "
+          f"{sum(kind == 'poll' for _, kind in relay.requests)} polls, "
+          f"{sum(kind == 'stream' for _, kind in relay.requests)} stream connections", flush=True)
+    return 0 if all(ok for _, ok, _ in results) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

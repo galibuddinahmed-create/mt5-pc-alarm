@@ -13,7 +13,7 @@ import java.util.concurrent.TimeUnit
 
 /** The private link to the PC: built into the app from the same values as the PC's link.txt. */
 object Link {
-    const val RELAY = "https://ntfy.sh/"
+    val RELAY: String = BuildConfig.LINK_RELAY
     val topic: String = BuildConfig.LINK_TOPIC
     val crypto: LinkCrypto? = LinkCrypto.parseSecret(BuildConfig.LINK_KEY)?.let { LinkCrypto(it) }
     val isConfigured: Boolean = topic.isNotBlank() && crypto != null

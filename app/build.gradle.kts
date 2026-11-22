@@ -8,6 +8,8 @@ plugins {
 val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
 val signingStoreFile: String? = System.getenv("SIGNING_STORE_FILE")?.takeIf { it.isNotBlank() }
 val linkTopic: String = System.getenv("LINK_TOPIC")?.trim().orEmpty()
+// Only the emulator test overrides the relay (with its fake one).
+val linkRelay: String = System.getenv("LINK_RELAY")?.trim().orEmpty().ifEmpty { "https://ntfy.sh/" }
 val linkKey: String = System.getenv("LINK_KEY")?.trim().orEmpty()
 
 android {
@@ -21,6 +23,7 @@ android {
         versionCode = ciRunNumber
         versionName = "1.0.$ciRunNumber"
         buildConfigField("String", "LINK_TOPIC", "\"$linkTopic\"")
+        buildConfigField("String", "LINK_RELAY", "\"$linkRelay\"")
         buildConfigField("String", "LINK_KEY", "\"$linkKey\"")
     }
 
