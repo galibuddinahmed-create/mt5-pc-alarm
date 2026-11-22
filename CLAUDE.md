@@ -52,16 +52,28 @@ The owner is a non-coder on a Xiaomi phone: explain manual steps plainly, Xiaomi
 - Sealing: `m1.` + base64(iv16 | AES-256-CBC | HMAC-SHA256(iv|ct)); enc/mac keys = HMAC-SHA256(secret,
   "mt5pcalarm-enc"/"mt5pcalarm-mac"). `LinkTest` holds a vector made by the real bridge: if either side
   changes, regenerate it with `--vector` and update the test.
-- App: `LinkService` (specialUse FGS, always on) runs `Relay`: one HTTP stream `GET /<topic>/json?since=…`
-  (last message time, or 35m on first run), 120 s read timeout (relay keepalive is 45 s), retry backoff,
-  reconnect on network change, de-dupe by message id (`SeenIds`). `Inbox` (main thread) stores heartbeats
-  and decides each alert with `AlertRules.outcome` (>15 min old or before first connection = no ring).
-  `Ringer` plays USAGE_ALARM until stopped / cut-off. `Health.evaluate` (pure, unit-tested) turns
-  connection, PC check-in/state (stale after 35 min), open MT5s, alarm switch/volume/DND/quiet hours,
-  pop-up permission and battery optimisation into one verdict; it drives the permanent status
-  notification (LinkService re-posts only on change: 60 s tick, screen on, volume/DND/block broadcasts)
-  and the main screen checklist. `Watchdog` = exact alarm every 10 min (USE_EXACT_ALARM)
-  that restarts the service, replaces a silent connection and posts a Problem after 2 failed checks.
+- App: `LinkService` (specialUse FGS, always on) holds a permanent partial wake lock: the owner wants
+  rings in battery saver no matter what (2026-11-22), and socket/Handler timers stop while the CPU sleeps.
+  Don't remove it to save battery without asking. Two ways in, both de-duplicated by message id:
+  `Relay`'s stream (`GET /<topic>/json?since=last-120s`; keepalive 45 s; dead after 75 s silence; judged
+  with elapsedRealtime; stuck attempts are abandoned by bumping `generation`, never waited for) and
+  `Relay.poll` (`poll=1`, every minute). A message is saved as seen only after `Inbox` has handled it.
+  `Watchdog` = exact alarm every minute (USE_EXACT_ALARM; unrestricted in Doze when exempt from battery
+  optimisation): restarts the service, checks the stream, polls (receiver goAsync + wake lock), posts a
+  Problem after 5 cut-off minutes. Not setAlarmClock (blocks whole-phone Doze, hijacks "next alarm").
+  `AlertRules.outcome`: an alert from while the phone was on rings up to 12 h late; from while it was off,
+  15 min; before first connection, never. Prefs/Diary live in device-protected storage (`Storage.of`, moves
+  old prefs) and the service/receivers are directBootAware, so it rings before the first unlock.
+  `Ringer` plays USAGE_ALARM until stopped / cut-off, falls back to `Siren` (synthesised; 1.0.6 was silent when no ringtone opened). `Health.evaluate` (pure,
+  unit-tested) turns connection/backup/blocked, PC check-in/state (stale after 35 min), open MT5s, alarm
+  switch/volume/DND/quiet hours and battery/data restrictions into one verdict for the status notification
+  and main screen. `Diary` (kills with exit reason, blocks, gaps, saver, battery %) is what "Copy diagnostic
+  report" copies: ask the owner for it before guessing about HyperOS.
+- `tests/emulator/reliability.py` + workflow "Battery saver test" (branches except main): Android 16, 15%,
+  saver, forced deep Doze, silent/stuck connection, kill, blocked internet, reboot, before unlock; fake
+  relay and throwaway key. **Work on a branch and wait for it to be green before merging to main**
+  (main publishes at once). It is stock Android: it can't prove HyperOS's own killing or blocking, nor
+  real CPU suspend.
 - ntfy.sh anonymous limits (checked 2026-11-18 via `/v1/account`): 250 messages/day per IP, messages
   kept 12 h, body ≤ 4096 bytes (bridge keeps plaintext ≤ 2800 bytes).
 

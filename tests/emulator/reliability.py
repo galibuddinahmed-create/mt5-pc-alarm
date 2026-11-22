@@ -26,6 +26,7 @@ SECRET = base64.b64decode(os.environ["LINK_KEY"])
 PORT = 8765
 KEEPALIVE_S = 45  # what ntfy.sh really uses (measured 2026-11-22)
 
+NEW_APK = "app/build/outputs/apk/debug/app-debug.apk"
 out = Path("reliability-out")
 out.mkdir(exist_ok=True)
 results = []
@@ -393,6 +394,32 @@ def case_before_unlock():
         sh("locksettings clear --old 1234")
 
 
+def case_update():
+    """Installed over 1.0.6, never opened: it must reconnect by itself and keep what it had saved."""
+    send_alert("on the old version")
+    before = last_label
+    arrived = wait_for(alert_shown, 30) is not None
+    stop_alarm()
+    time.sleep(2)
+    adb("install", "-r", NEW_APK, timeout=180)
+    if not arrived:
+        record("update from 1.0.6", False, "test error: the old version didn't get its alert")
+        return
+    if wait_for(lambda: bool(relay.live_streams()), 60) is None:
+        record("update from 1.0.6", False, "didn't reconnect by itself")
+        return
+    time.sleep(3)
+    saved = sh(f"cat /data/user_de/0/{APP}/shared_prefs/mt5_pc_alarm.xml")
+    if before not in saved:
+        record("update from 1.0.6", False, "the saved settings and alert list were lost")
+        return
+    if alert_shown():
+        record("update from 1.0.6", False, "rang again for an alert it had already rung for")
+        return
+    send_alert("after the update")
+    expect_ring("update from 1.0.6, not opened", 30)
+
+
 def main():
     server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
     server.daemon_threads = True
@@ -409,6 +436,7 @@ def main():
         return 1
 
     cases = [
+        case_update,
         case_screen_on,
         lambda: case_saver("15%, battery saver, deep Doze"),
         lambda: case_saver("same, battery optimisation left on", exempt=False),

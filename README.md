@@ -39,10 +39,15 @@ MT5 on the PC ──► MT5 PC Alarm (PC app)    ──► ntfy.sh relay ──�
   ringing keeps it ringing.
 - It rings **day and night**. Quiet hours are in Settings if you want them, but they're off.
 - **If the phone was offline** (no signal, flight mode), alerts sent meanwhile arrive when it reconnects.
-  The relay keeps them for 12 hours. Alerts up to 15 minutes old still ring. Older ones are only listed.
+  The relay keeps them for 12 hours. An alert from while the phone was switched on rings however late.
+  From while it was switched off, only the last 15 minutes ring.
 - The main screen shows the last alerts and whether each one rang. Settings has a switch for each MT5.
-- Every 10 minutes the app checks its own connection, even while the phone sleeps. If it can't connect
-  although the phone has internet, you get a **Problem** notification.
+- **Battery saver and low battery:** the app keeps the phone's processor awake (the screen stays off),
+  replaces a dead connection, and every minute also asks the relay for alerts by a second route. If the
+  phone closes the app, the one-minute check starts it again. This uses some extra battery. If nothing
+  gets through for 5 minutes, for any reason, you get a **Problem** notification.
+- It can't ring with no internet at all (it rings when internet is back), in **Ultra battery saver**, or
+  after **Force stop** until you open the app again.
 
 Alerts only come while the PC is on, logged in and online. If the PC sleeps, nothing comes until it
 wakes.
@@ -143,7 +148,9 @@ The app opens a **Phone setup** checklist. Do every step:
 1. **Allow notifications.**
 2. **Turn off battery optimisation**, and choose **Allow** in the pop-up.
 3. **Autostart**: switch it on for MT5 PC Alarm.
-4. **Battery saver → No restrictions.**
+4. **Battery saver → No restrictions.** The most important one for low battery. In the phone's own
+   battery saver settings, set any "switch off data / Wi-Fi / clear memory when locked" options to Never.
+   Also allow **background data** and **unrestricted data**.
 5. **Notification settings → MT5 alarms**: switch on Floating notifications and Lock screen notifications.
 6. **Lock the app in Recents**: open recent apps, press and hold its card, then tap the lock 🔒.
 7. Make sure the **alarm volume** isn't at zero.
@@ -171,6 +178,10 @@ Then tap **Done**.
 - **The alert is listed but says "didn't ring"**: the line under it says why: alarms switched off, quiet
   hours, that MT5 switched off in Settings, or it arrived too late.
 - **It rang but you heard nothing**: the alarm volume is at zero.
+
+- **It didn't ring and you don't know why**: in the phone app, tap **Copy diagnostic report** (at the
+  bottom of the main screen) and paste it to Claude. It shows whether the phone killed the app or blocked
+  its internet, and at what battery level.
 
 ## Testing with a real MT5 alert
 
