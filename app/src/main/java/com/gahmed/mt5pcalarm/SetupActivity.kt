@@ -48,8 +48,9 @@ class SetupActivity : Activity() {
 
         heading("Phone setup")
         paragraph(
-            "MT5 PC Alarm stays connected to your PC over the internet all the time, so an alert rings within " +
-                "seconds. Android phones hold back background apps to save battery – Xiaomi, Redmi and POCO " +
+            "MT5 PC Alarm stays connected to your PC all the time – straight over your Wi-Fi when the phone " +
+                "is on the same Wi-Fi as the PC, over the internet when it isn't – so an alert rings within " +
+                "a second or two. Android phones hold back background apps to save battery – Xiaomi, Redmi and POCO " +
                 "phones especially. Do each step below once. You can come back here any time from " +
                 "“Phone setup guide”.\n\nThe app doesn't need to read your notifications or anything else on " +
                 "the phone."
@@ -62,6 +63,13 @@ class SetupActivity : Activity() {
         step(n++, "Turn off battery optimisation", "Tap the button, then choose “Allow”.",
             { ignoringBatteryOptimizations() },
             "Turn off optimisation" to { requestBatteryExemption() })
+        if (Build.VERSION.SDK_INT >= 37) {
+            step(n++, "Allow devices on your Wi-Fi",
+                "Lets the app talk to your PC straight over the Wi-Fi, so alerts arrive instantly – even when " +
+                    "the internet is down. Tap the button and choose “Allow”.",
+                { DirectLink.localNetworkAllowed(this) },
+                "Allow" to { requestLocalNetwork() })
+        }
         if (Build.VERSION.SDK_INT == 31 || Build.VERSION.SDK_INT == 32) {
             step(n++, "Allow alarms & reminders",
                 "Lets the app check its connection every minute, even while the phone sleeps.",
@@ -215,6 +223,20 @@ class SetupActivity : Activity() {
         }
     }
 
+    private fun requestLocalNetwork() {
+        if (DirectLink.localNetworkAllowed(this)) {
+            toast("Already allowed ✓")
+            return
+        }
+        if (!prefs.localNetworkAsked || shouldShowRequestPermissionRationale(DirectLink.LOCAL_NETWORK)) {
+            prefs.localNetworkAsked = true
+            requestPermissions(arrayOf(DirectLink.LOCAL_NETWORK), REQUEST_LOCAL_NETWORK)
+        } else {
+            toast("On the App info screen open Permissions and allow “Nearby devices” or “Local network”.")
+            openAppDetails()
+        }
+    }
+
     private fun ignoringBatteryOptimizations(): Boolean =
         systemService<PowerManager>().isIgnoringBatteryOptimizations(packageName)
 
@@ -298,5 +320,6 @@ class SetupActivity : Activity() {
 
     private companion object {
         const val REQUEST_NOTIFICATIONS = 1
+        const val REQUEST_LOCAL_NETWORK = 2
     }
 }

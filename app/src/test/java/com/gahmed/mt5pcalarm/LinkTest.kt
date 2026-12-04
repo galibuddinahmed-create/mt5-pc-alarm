@@ -116,4 +116,49 @@ class LinkTest {
         assertEquals("keepalive", RelayLine.parse("{\"id\":\"a\",\"time\":1,\"event\":\"keepalive\",\"topic\":\"x\"}")!!.event)
         assertNull(RelayLine.parse("garbage"))
     }
+
+    // The Wi-Fi link's proofs, for the same test secret. Worked out by tests/direct_reference.py; the PC's
+    // --selftest checks the same values, so phone and PC agree byte for byte.
+    private fun hex(bytes: ByteArray) = bytes.joinToString("") { "%02x".format(it) }
+    private val n1 = ByteArray(16) { it.toByte() }
+    private val n2 = ByteArray(16) { (it + 16).toByte() }
+
+    @Test
+    fun wifiLinkProofsMatchTheReference() {
+        assertEquals("74996fac50ad39239110d4037e0fe98049aba5abbc9a1075878328543d13d601", hex(crypto.proof("probe", n1)))
+        assertEquals(
+            "591dee939febcdfa4bf8fa85df90ae8676d6d09ea501fadb7f5fa4e1e129b8ce",
+            hex(crypto.proof("reply", n1, byteArrayOf(0xBA.toByte(), 0xCF.toByte()))),
+        )
+        assertEquals("47d8396dfeaa2858998eb7a679bb804142284bbe2c74168b2db82dd82ea2a8c7", hex(crypto.proof("pc", n1, n2)))
+        assertEquals("e9b9c867fe273d9d5f5ba27bbe803f4efec719ede4f17602bb65784c06d710d7", hex(crypto.proof("phone", n2, n1)))
+        assertEquals(DirectLink.PORT, 0xBACF)
+    }
+
+    @Test
+    fun pushTopicComesFromTheSecret() {
+        assertEquals("mt5pca-702e173d60c167803b2d9a628ce619a3", crypto.pushTopic)
+    }
+
+    @Test
+    fun sealsWhatItCanOpen() {
+        val text = "{\"v\":1,\"type\":\"pong\",\"t\":5,\"note\":\"✓ ünïcode\"}"
+        val sealed = crypto.seal(text)
+        assertTrue(sealed.startsWith("m1."))
+        assertEquals(text, crypto.open(sealed))
+        assertTrue(sealed != crypto.seal(text)) // a fresh IV every time
+        assertNull(LinkCrypto(ByteArray(32) { 7 }).open(sealed))
+    }
+
+    @Test
+    fun readsTheMessageId() {
+        val alerts = Payload.parse(
+            "{\"v\":1,\"type\":\"alerts\",\"sent\":9,\"mid\":\"a1b2c3\",\"alerts\":[{\"time\":8,\"text\":\"x\"}]}"
+        )!!
+        assertEquals("a1b2c3", alerts.mid)
+        val beat = Payload.parse("{\"v\":1,\"type\":\"heartbeat\",\"sent\":5,\"mid\":\"d4\",\"terminals\":[]}")!!
+        assertEquals("d4", beat.mid)
+        assertNull(Payload.parse(plain)!!.mid) // older PC apps send none
+        assertNull(Payload.parse("{\"v\":1,\"type\":\"ping\",\"mid\":\"e5\"}"))
+    }
 }

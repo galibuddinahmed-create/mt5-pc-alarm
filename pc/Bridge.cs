@@ -2,10 +2,12 @@
 // thread of the tray app (Program.cs, TrayApp.cs) and reports what it's doing through Bridge.GetStatus().
 //
 // Catches every Alert(...) an indicator, EA or script shows in any MetaTrader 5 terminal on this PC, and
-// sends it, encrypted, to the phone app through the free ntfy.sh relay, which the app stays connected to.
+// sends it, encrypted, to the phone app: straight over the Wi-Fi when the phone is on this PC's network
+// (DirectLink.cs, a fraction of a second, no internet needed), and always also through the free ntfy.sh
+// relay, which the app stays connected to. Each message has an id ("mid"), so the phone acts on it once.
 //
 // Two sources:
-// - Instantly, from MT5's "Alert" window (AlertWindows.cs), checked 4 times a second: the number of
+// - Instantly, from MT5's "Alert" window (AlertWindows.cs), checked 10 times a second: the number of
 //   rows says how many alerts just fired, the text box gives the newest message.
 // - From each terminal's Experts log ("Alert: ..." lines). MT5 writes it to disk 25-40 seconds late, so
 //   it's the backup: an alert already sent from the window is skipped; one that fired together with
@@ -36,11 +38,11 @@ using Microsoft.Win32;
 
 static class Bridge
 {
-    const string Version = "2.0";
+    const string Version = "2.1";
     const string Relay = "https://ntfy.sh/";
     // Alert windows are checked every tick, the log files every LogEveryTicks ticks.
-    const int PollMs = 250;
-    const int LogEveryTicks = 4;
+    const int PollMs = 100;
+    const int LogEveryTicks = 10;
     // How long to wait for more alerts before sending, so they go out as one message. None for the instant
     // window alerts (owner's choice, 2026-11-18: speed first; alerts fired at the same instant are one
     // message anyway, as one jump in the row count); log lines wait, as MT5 writes those in bursts.
@@ -62,7 +64,7 @@ static class Bridge
 
     static string dir, logFile, stateFile, linkFile;
     static string topic;
-    static byte[] encKey, macKey;
+    static byte[] encKey, macKey, authKey;
     // Set when Windows wakes from sleep: check in straight away.
     static volatile bool resumed;
     // The terminals being watched, for the goodbye message (sent from Windows' event thread).
@@ -99,10 +101,19 @@ static class Bridge
     public static void Start()
     {
         stopping = false;
+        DirectLink.Start(authKey, Seal);
         worker = new Thread(RunSafely);
         worker.IsBackground = true;
         worker.Name = "bridge";
         worker.Start();
+    }
+
+    /// <summary>For --test with --direct-peer: links over the Wi-Fi (waiting up to waitMs) without watching MT5.</summary>
+    public static void StartWifiOnly(int waitMs)
+    {
+        DirectLink.Start(authKey, Seal);
+        var waited = Stopwatch.StartNew();
+        while (!DirectLink.IsLinked && waited.ElapsedMilliseconds < waitMs) Thread.Sleep(50);
     }
 
     /// <summary>
@@ -113,6 +124,7 @@ static class Bridge
     {
         stopping = true;
         if (goodbye && topic != null) SayGoodbye("closed");
+        DirectLink.Stop();
         if (worker != null) worker.Join(3000);
         Log("Stopped" + (goodbye ? " (closed by you)." : "."));
     }
@@ -165,6 +177,9 @@ static class Bridge
         public DateTime Today;
         public string WindowProblem;
         public string Problem;
+        /// <summary>The phone's address while linked over the Wi-Fi, otherwise null.</summary>
+        public string WifiPeer;
+        public string WifiProblem;
 
         public Status Copy()
         {
@@ -180,7 +195,11 @@ static class Bridge
 
     public static Status GetStatus()
     {
-        lock (statusLock) return status.Copy();
+        Status c;
+        lock (statusLock) c = status.Copy();
+        c.WifiPeer = DirectLink.IsLinked ? DirectLink.Peer : null;
+        c.WifiProblem = DirectLink.Problem;
+        return c;
     }
 
     static void SetStatus(Action<Status> change)
@@ -268,6 +287,27 @@ static class Bridge
         public int Count;
         public string Summary;
         public List<AlertItem> Items = new List<AlertItem>();
+        /// <summary>Already delivered over the Wi-Fi; the relay copy is the backup.</summary>
+        public bool ByWifi;
+    }
+
+    /// <summary>Sends over the Wi-Fi straight away if the phone is linked, then queues it for the relay too.</summary>
+    static void Queue(List<Outgoing> queue, Outgoing o)
+    {
+        if (DirectLink.Send(Seal(o.Json)))
+        {
+            o.ByWifi = true;
+            if (o.Kind == "alerts")
+            {
+                Log("Sent " + o.Count + " alert(s) over Wi-Fi: " + o.Summary);
+                RecordSent(o.Items);
+            }
+            else
+            {
+                SetStatus(s => s.LastCheckIn = DateTime.UtcNow);
+            }
+        }
+        queue.Add(o);
     }
 
     static bool watchingPower;
@@ -321,9 +361,12 @@ static class Bridge
                 nextHealthCheck = now.AddMinutes(1);
                 CheckRelayInBackground();
             }
+            // Just linked over the Wi-Fi: tell the phone straight away which MT5s are open (over the Wi-Fi only).
+            if (DirectLink.TakeJustLinked()) DirectLink.Send(Seal(Heartbeat(watchers.Values, false, "on").Json));
             if (resumed)
             {
                 resumed = false;
+                DirectLink.SearchNow();
                 Log("Windows woke up.");
                 nextHeartbeat = now;
                 nextSend = now;
@@ -373,7 +416,7 @@ static class Bridge
                 if (firstPending == DateTime.MinValue) firstPending = now;
                 if ((now - firstPending).TotalMilliseconds >= (urgent ? InstantBatchMs : BatchWaitMs))
                 {
-                    queue.AddRange(AlertMessages(pending));
+                    foreach (Outgoing o in AlertMessages(pending)) Queue(queue, o);
                     pending.Clear();
                     firstPending = DateTime.MinValue;
                     urgent = false;
@@ -383,7 +426,7 @@ static class Bridge
             if (now >= nextHeartbeat)
             {
                 queue.RemoveAll(o => o.Kind == "heartbeat"); // only the newest check-in matters
-                queue.Add(Heartbeat(watchers.Values, started, "on"));
+                Queue(queue, Heartbeat(watchers.Values, started, "on"));
                 started = false;
                 nextHeartbeat = now + HeartbeatEvery;
             }
@@ -403,7 +446,11 @@ static class Bridge
                     failures = 0;
                     lastRelayContact = DateTime.UtcNow;
                     RecordRelay(true, null);
-                    if (next.Kind == "alerts")
+                    if (next.ByWifi)
+                    {
+                        if (next.Kind == "alerts") Log("Backup copy sent by the relay.");
+                    }
+                    else if (next.Kind == "alerts")
                     {
                         Log("Sent " + next.Count + " alert(s): " + next.Summary);
                         RecordSent(next.Items);
@@ -431,7 +478,7 @@ static class Bridge
                 nextSend = DateTime.UtcNow.AddSeconds(waitSeconds);
                 break;
             }
-            int waiting = queue.Count(o => o.Kind == "alerts");
+            int waiting = queue.Count(o => o.Kind == "alerts" && !o.ByWifi);
             SetStatus(s => s.Waiting = waiting);
 
             Thread.Sleep(PollMs);
@@ -668,10 +715,11 @@ static class Bridge
         try
         {
             Outgoing goodbye = Heartbeat(watcherSnapshot, false, state);
+            bool wifi = DirectLink.Send(Seal(goodbye.Json));
             string error;
             int status;
             bool ok = Post(Seal(goodbye.Json), out error, out status, 3000);
-            Log(ok ? "Told the phone: " + state + "." : "Couldn't tell the phone about " + state + ": " + error);
+            Log(ok || wifi ? "Told the phone: " + state + (wifi ? " (Wi-Fi)." : ".") : "Couldn't tell the phone about " + state + ": " + error);
         }
         catch (Exception e)
         {
@@ -708,12 +756,13 @@ static class Bridge
         for (int start = 0; start < alerts.Count; start += MaxAlertsPerMessage)
         {
             var chunk = alerts.Skip(start).Take(MaxAlertsPerMessage).ToList();
+            string mid = NewMid();
             int limit = MaxTextLength;
             string json;
             while (true)
             {
                 var items = chunk.Select(a => AlertJson(a, limit));
-                json = "{\"v\":1,\"type\":\"alerts\",\"sent\":" + Ms(DateTime.UtcNow) + ",\"alerts\":[" + string.Join(",", items) + "]}";
+                json = "{\"v\":1,\"type\":\"alerts\",\"sent\":" + Ms(DateTime.UtcNow) + ",\"mid\":" + Str(mid) + ",\"alerts\":[" + string.Join(",", items) + "]}";
                 if (Encoding.UTF8.GetByteCount(json) <= MaxPlainBytes || limit <= 60) break;
                 limit = limit * 2 / 3;
             }
@@ -749,7 +798,7 @@ static class Bridge
         HashSet<string> open = OpenInstallDirs();
         var terminals = watchers.OrderBy(w => w.Name).Select(w =>
             "{\"name\":" + Str(w.Name) + ",\"open\":" + (open.Contains(w.InstallDir.TrimEnd('\\')) ? "true" : "false") + "}");
-        string json = "{\"v\":1,\"type\":\"heartbeat\",\"sent\":" + Ms(DateTime.UtcNow) +
+        string json = "{\"v\":1,\"type\":\"heartbeat\",\"sent\":" + Ms(DateTime.UtcNow) + ",\"mid\":" + Str(NewMid()) +
             ",\"bridge\":" + Str(Version) + ",\"started\":" + (started ? "true" : "false") +
             ",\"state\":" + Str(state) + ",\"terminals\":[" + string.Join(",", terminals) + "]}";
         return new Outgoing { Kind = "heartbeat", Json = json, Created = DateTime.UtcNow, Count = 0, Summary = "" };
@@ -767,14 +816,17 @@ static class Bridge
             Text = "Test alarm from your PC. If your phone rang, the link works.",
             Test = true,
         };
-        string json = "{\"v\":1,\"type\":\"alerts\",\"sent\":" + Ms(DateTime.UtcNow) + ",\"alerts\":[" + AlertJson(test, MaxTextLength) + "]}";
+        string json = "{\"v\":1,\"type\":\"alerts\",\"sent\":" + Ms(DateTime.UtcNow) + ",\"mid\":" + Str(NewMid()) +
+            ",\"alerts\":[" + AlertJson(test, MaxTextLength) + "]}";
+        bool wifi = DirectLink.Send(Seal(json));
         string error;
         int httpStatus;
         bool ok = Post(Seal(json), out error, out httpStatus);
-        Log(ok ? "Test alarm sent." : "Test alarm NOT sent: " + error);
+        Log("Test alarm " + (wifi && ok ? "sent over Wi-Fi and by the relay." : wifi ? "sent over Wi-Fi (relay: " + error + ")." :
+            ok ? "sent by the relay." : "NOT sent: " + error));
         RecordRelay(ok, error);
-        if (ok) RecordSent(new[] { test });
-        return ok ? null : error;
+        if (ok || wifi) RecordSent(new[] { test });
+        return ok || wifi ? null : error;
     }
 
     static bool Post(string body, out string error, out int status)
@@ -833,6 +885,7 @@ static class Bridge
         {
             encKey = h.ComputeHash(Encoding.ASCII.GetBytes("mt5pcalarm-enc"));
             macKey = h.ComputeHash(Encoding.ASCII.GetBytes("mt5pcalarm-mac"));
+            authKey = h.ComputeHash(Encoding.ASCII.GetBytes("mt5pcalarm-auth"));
         }
     }
 
@@ -872,6 +925,38 @@ static class Bridge
             "plain=" + plain + "\n" +
             "sealed=" + Seal(plain) + "\n", new UTF8Encoding(false));
         return 0;
+    }
+
+    /// <summary>
+    /// Checks the Wi-Fi link's proofs against the values tests/direct_reference.py and the phone's LinkTest
+    /// use (fixed test secret 00..1F). 0 = all match.
+    /// </summary>
+    public static int SelfTest()
+    {
+        byte[] secret = new byte[32];
+        for (int i = 0; i < 32; i++) secret[i] = (byte)i;
+        DeriveKeys(secret);
+        byte[] n1 = new byte[16], n2 = new byte[16];
+        for (int i = 0; i < 16; i++)
+        {
+            n1[i] = (byte)i;
+            n2[i] = (byte)(i + 16);
+        }
+        var expected = new[]
+        {
+            Tuple.Create(DirectLink.ProofWith(authKey, "probe", n1), "74996fac50ad39239110d4037e0fe98049aba5abbc9a1075878328543d13d601"),
+            Tuple.Create(DirectLink.ProofWith(authKey, "reply", n1, new byte[] { 0xBA, 0xCF }), "591dee939febcdfa4bf8fa85df90ae8676d6d09ea501fadb7f5fa4e1e129b8ce"),
+            Tuple.Create(DirectLink.ProofWith(authKey, "pc", n1, n2), "47d8396dfeaa2858998eb7a679bb804142284bbe2c74168b2db82dd82ea2a8c7"),
+            Tuple.Create(DirectLink.ProofWith(authKey, "phone", n2, n1), "e9b9c867fe273d9d5f5ba27bbe803f4efec719ede4f17602bb65784c06d710d7"),
+        };
+        int failed = 0;
+        foreach (var e in expected)
+        {
+            string got = BitConverter.ToString(e.Item1).Replace("-", "").ToLowerInvariant();
+            if (got != e.Item2) failed++;
+        }
+        Console.WriteLine(failed == 0 ? "selftest ok" : "selftest FAILED: " + failed);
+        return failed == 0 ? 0 : 1;
     }
 
     /// <summary>The link built into the app; otherwise (a local build) link.txt in the app's folder.</summary>
@@ -995,6 +1080,14 @@ static class Bridge
                 // Logging must never stop the bridge.
             }
         }
+    }
+
+    /// <summary>The same on every copy of one message, so the phone acts on it once.</summary>
+    static string NewMid()
+    {
+        byte[] b = new byte[9];
+        using (var rng = RandomNumberGenerator.Create()) rng.GetBytes(b);
+        return Convert.ToBase64String(b).Replace('+', '-').Replace('/', '_');
     }
 
     static long Ms(DateTime utc)

@@ -49,6 +49,7 @@ class LinkService : Service() {
                 Intent.ACTION_SCREEN_ON,
                 Intent.ACTION_SCREEN_OFF,
                 -> {
+                    DirectLink.ensure(context)
                     Relay.checkHealth(context)
                     Relay.poll(context, minGapMs = 15_000L)
                 }
@@ -83,6 +84,7 @@ class LinkService : Service() {
             listenForChanges()
             handler.postDelayed(ticker, TICK_MS)
         }
+        DirectLink.ensure(applicationContext)
         Relay.start(applicationContext)
         Watchdog.schedule(this)
         return START_STICKY
@@ -107,6 +109,7 @@ class LinkService : Service() {
         if (running === this) running = null
         lastShown = null
         Relay.stop()
+        DirectLink.stop(this)
         awake?.let { if (it.isHeld) it.release() }
         Diary.add(this, "Service stopped; starting it again")
         Watchdog.schedule(this, RESTART_MS)
@@ -166,6 +169,7 @@ class LinkService : Service() {
 
         fun start(context: Context) {
             if (running != null) {
+                DirectLink.ensure(context)
                 Relay.start(context)
                 refresh(context)
                 return

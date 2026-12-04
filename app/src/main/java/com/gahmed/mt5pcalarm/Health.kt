@@ -31,7 +31,7 @@ object Health {
             get() = checks.filter { it.level != Level.OK }.mapNotNull { it.hint }
     }
 
-    enum class Connection { CONNECTED, BACKUP, CHECKING, CONNECTING, BLOCKED, NO_INTERNET, STOPPED, NOT_LINKED }
+    enum class Connection { WIFI, CONNECTED, BACKUP, CHECKING, CONNECTING, BLOCKED, NO_INTERNET, STOPPED, NOT_LINKED }
 
     /** The PC checks in every 15 minutes; after this long without one it's probably off, asleep or offline. */
     const val PC_QUIET_MS = 35 * 60_000L
@@ -55,12 +55,15 @@ object Health {
         val stamp: (Long) -> String,
         val backgroundRestricted: Boolean = false,
         val dataSaverRestricted: Boolean = false,
+        /** Android 17+: whether the user let the app talk to devices on the Wi-Fi (the PC). */
+        val wifiAllowed: Boolean = true,
     )
 
     fun report(context: Context): Report = evaluate(gather(context))
 
     fun evaluate(f: Facts): Report {
         val connection = when (f.connection) {
+            Connection.WIFI -> Check(Level.OK, "Connected to your PC over Wi-Fi – alerts are instant")
             Connection.CONNECTED -> Check(Level.OK, "Connected – listening for your PC")
             Connection.BACKUP -> Check(Level.OK, "Connected by the backup check – alerts up to a minute late")
             Connection.CHECKING -> Check(Level.WARN, "Connection went quiet – reconnecting")
@@ -89,8 +92,11 @@ object Health {
         }
 
         val seen = f.pcLastSeen
-        val pcFresh = seen > 0 && f.now - seen <= PC_QUIET_MS && f.pcState == "on"
+        // A PC that's linked over the Wi-Fi is on, whatever it said last.
+        val onWifi = f.connection == Connection.WIFI
+        val pcFresh = onWifi || seen > 0 && f.now - seen <= PC_QUIET_MS && f.pcState == "on"
         val pc = when {
+            onWifi -> Check(Level.OK, "PC on – linked over Wi-Fi")
             seen == 0L -> Check(
                 Level.WARN, "PC: not heard from yet",
                 "Turn the PC on and log in to Windows. It checks in within a minute.",
@@ -165,6 +171,10 @@ object Health {
                 Level.WARN, "Data saver restricts this app",
                 "Phone setup guide → Allow internet in the background.",
             ),
+            if (f.wifiAllowed) null else Check(
+                Level.WARN, "Not allowed to reach your PC over Wi-Fi – alerts come over the internet",
+                "Phone setup guide → Allow devices on your Wi-Fi.",
+            ),
         )
         val unsafe = extras.any { it.level == Level.BAD }
 
@@ -238,6 +248,7 @@ object Health {
         val audio = context.systemService<AudioManager>()
         val connection = when {
             !Link.isConfigured -> Connection.NOT_LINKED
+            DirectLink.isLinked() -> Connection.WIFI
             Relay.streamIsFresh() -> Connection.CONNECTED
             Relay.backupWorks() -> Connection.BACKUP
             Relay.state == Relay.State.CONNECTED -> Connection.CHECKING
@@ -265,6 +276,7 @@ object Health {
                 context.systemService<ActivityManager>().isBackgroundRestricted,
             dataSaverRestricted = context.systemService<ConnectivityManager>().restrictBackgroundStatus ==
                 ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED,
+            wifiAllowed = DirectLink.localNetworkAllowed(context),
         )
     }
 

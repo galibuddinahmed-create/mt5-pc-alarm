@@ -105,4 +105,25 @@ class HealthTest {
         assertEquals("✅ Ready – MT5 alerts will ring", Health.evaluate(facts(connection = Connection.BACKUP)).title)
         assertEquals("❌ Phone is blocking the internet", Health.evaluate(facts(connection = Connection.BLOCKED)).title)
     }
+
+    @Test
+    fun wifiLink() {
+        val report = Health.evaluate(facts(connection = Connection.WIFI))
+        assertEquals("✅ Ready – MT5 alerts will ring", report.title)
+        assertEquals("PC on – linked over Wi-Fi · MT5 open: Fusion Markets", report.summary)
+        // Linked over the Wi-Fi means the PC is on, whatever it said before (its goodbye, a missed check-in).
+        assertEquals("✅ Ready – MT5 alerts will ring", Health.evaluate(facts(connection = Connection.WIFI, pcState = "sleep")).title)
+        assertEquals("✅ Ready – MT5 alerts will ring", Health.evaluate(facts(connection = Connection.WIFI, pcAgoMs = null)).title)
+        val notAllowed = Health.evaluate(
+            facts().let {
+                Health.Facts(
+                    it.connection, it.alarmsEnabled, it.quietUntil, it.alarmVolume, it.alarmVolumeMax,
+                    it.dndBlocksAlarms, it.popupAllowed, it.batteryUnrestricted, it.pcLastSeen, it.pcState,
+                    it.openTerminals, it.mutedTerminals, it.now, it.stamp, wifiAllowed = false,
+                )
+            }
+        )
+        assertEquals("✅ Ready – 1 warning", notAllowed.title)
+        assertEquals(listOf("Phone setup guide → Allow devices on your Wi-Fi."), notAllowed.hints)
+    }
 }

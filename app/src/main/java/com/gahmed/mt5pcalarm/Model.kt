@@ -2,6 +2,7 @@ package com.gahmed.mt5pcalarm
 
 import org.json.JSONObject
 import java.security.MessageDigest
+import java.security.SecureRandom
 import java.util.Base64
 import javax.crypto.Cipher
 import javax.crypto.Mac
@@ -40,9 +41,12 @@ class PcAlert(
 
 class TerminalState(val name: String, val open: Boolean)
 
-/** What the PC bridge sends (inside the encryption). */
-sealed class PcMessage(val sent: Long) {
-    class Alerts(sent: Long, val alerts: List<PcAlert>) : PcMessage(sent)
+/**
+ * What the PC bridge sends (inside the encryption). [mid] is the same on every copy of one message (the PC
+ * sends each message every way it can), so the phone acts on it once. Older PC apps don't send one.
+ */
+sealed class PcMessage(val sent: Long, val mid: String?) {
+    class Alerts(sent: Long, val alerts: List<PcAlert>, mid: String? = null) : PcMessage(sent, mid)
 
     /**
      * Sent when the PC bridge starts, every 15 minutes, when an MT5 opens or closes, and when the PC goes
@@ -54,7 +58,8 @@ sealed class PcMessage(val sent: Long) {
         val started: Boolean,
         val state: String,
         val terminals: List<TerminalState>,
-    ) : PcMessage(sent)
+        mid: String? = null,
+    ) : PcMessage(sent, mid)
 }
 
 object Payload {
@@ -62,6 +67,7 @@ object Payload {
     fun parse(json: String): PcMessage? = try {
         val o = JSONObject(json)
         val sent = o.optLong("sent")
+        val mid = o.optString("mid").takeIf { it.isNotBlank() }
         when (o.optString("type")) {
             "alerts" -> {
                 val array = o.optJSONArray("alerts")
@@ -77,7 +83,7 @@ object Payload {
                         silent = a.optBoolean("silent", false),
                     )
                 }
-                if (alerts.isEmpty()) null else PcMessage.Alerts(sent, alerts)
+                if (alerts.isEmpty()) null else PcMessage.Alerts(sent, alerts, mid)
             }
             "heartbeat" -> {
                 val array = o.optJSONArray("terminals")
@@ -87,6 +93,7 @@ object Payload {
                 }
                 PcMessage.Heartbeat(
                     sent, o.optString("bridge"), o.optBoolean("started", false), o.optString("state", "on"), terminals,
+                    mid,
                 )
             }
             else -> null
@@ -110,19 +117,47 @@ class RelayLine(val event: String, val id: String, val time: Long, val message: 
 
 /**
  * Opens what the PC bridge sends: "m1." + base64(iv | AES-256-CBC ciphertext | HMAC-SHA256 of both).
- * Both keys come from the shared 32-byte secret, so the relay can neither read nor fake an alert.
- * Must match Seal() in pc/MT5PcAlarmBridge.cs.
+ * Both keys come from the shared 32-byte secret, so nobody on the way can read or fake an alert.
+ * Must match Seal() in pc/Bridge.cs. The Wi-Fi link proves both ends know the secret with [proof]
+ * (see tests/direct_reference.py).
  */
 class LinkCrypto(secret: ByteArray) {
 
     private val encKey: ByteArray
     private val macKey: ByteArray
+    private val authKey: ByteArray
+
+    /** The Firebase topic the phone listens on: secret, so nobody else can send to it or listen in. */
+    val pushTopic: String
 
     init {
         val mac = Mac.getInstance("HmacSHA256")
         mac.init(SecretKeySpec(secret, "HmacSHA256"))
         encKey = mac.doFinal("mt5pcalarm-enc".toByteArray(Charsets.US_ASCII))
         macKey = mac.doFinal("mt5pcalarm-mac".toByteArray(Charsets.US_ASCII))
+        authKey = mac.doFinal("mt5pcalarm-auth".toByteArray(Charsets.US_ASCII))
+        pushTopic = "mt5pca-" + mac.doFinal("mt5pcalarm-push".toByteArray(Charsets.US_ASCII))
+            .copyOf(16).joinToString("") { "%02x".format(it) }
+    }
+
+    /** HMAC-SHA256(authKey, label + parts): shows the other end knows the secret, without revealing it. */
+    fun proof(label: String, vararg parts: ByteArray): ByteArray {
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(authKey, "HmacSHA256"))
+        mac.update(label.toByteArray(Charsets.US_ASCII))
+        parts.forEach { mac.update(it) }
+        return mac.doFinal()
+    }
+
+    /** Seals [text] the same way the PC does, for the phone's answers on the Wi-Fi link. */
+    fun seal(text: String): String {
+        val iv = ByteArray(IV).also { SecureRandom().nextBytes(it) }
+        val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(encKey, "AES"), IvParameterSpec(iv))
+        val body = iv + cipher.doFinal(text.toByteArray(Charsets.UTF_8))
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(macKey, "HmacSHA256"))
+        return PREFIX + Base64.getEncoder().encodeToString(body + mac.doFinal(body))
     }
 
     /** The JSON inside, or null if the message isn't from the PC or was changed on the way. */

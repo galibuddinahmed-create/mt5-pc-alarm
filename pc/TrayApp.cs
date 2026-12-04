@@ -33,7 +33,8 @@ class Verdict
                 "This copy has no link to your phone app, so it can't send alerts. Download MT5-PC-Alarm-Windows.exe " +
                 "from your GitHub Releases page and run it.", "not linked to your phone");
         }
-        if (s.RelayOk == false && now - s.RelayFailingSince > TimeSpan.FromMinutes(1))
+        bool wifi = s.WifiPeer != null;
+        if (!wifi && s.RelayOk == false && now - s.RelayFailingSince > TimeSpan.FromMinutes(1))
         {
             return Make(Bad, "Can't reach your phone",
                 "The relay that passes alerts to your phone can't be reached (" + (s.RelayError ?? "no answer") + "). Check this " +
@@ -50,11 +51,18 @@ class Verdict
                 "picked up within a minute.", "no MT5 open");
         }
         if (s.WindowProblem != null) return Make(Warn, "Alerts are slower than usual", s.WindowProblem, "alerts slower than usual");
-        if (s.RelayOk == false) return Make(Warn, "Reconnecting…", "Trying to reach the relay again (" + s.RelayError + ").", "reconnecting");
-        if (s.Waiting > 0)
+        if (!wifi && s.RelayOk == false) return Make(Warn, "Reconnecting…", "Trying to reach the relay again (" + s.RelayError + ").", "reconnecting");
+        if (!wifi && s.Waiting > 0)
         {
             return Make(Warn, s.Waiting + " alert message(s) waiting to be sent", "They go out as soon as the relay answers.",
                 "alerts waiting");
+        }
+        if (wifi)
+        {
+            return Make(Ok, "Sending MT5 alerts to your phone",
+                "Watching " + string.Join(", ", open) + ". Your phone is linked over the Wi-Fi: an alert reaches it the " +
+                "moment it pops up here" + (s.RelayOk == false ? " (the internet backup can't be reached right now)." : "."),
+                "OK, Wi-Fi link, " + open.Count + " MT5 open");
         }
         return Make(Ok, "Sending MT5 alerts to your phone",
             "Watching " + string.Join(", ", open) + ". An alert reaches your phone about a second after it pops up here.",
@@ -396,6 +404,7 @@ class StatusForm : Form
 
         var parts = new List<string>();
         parts.Add("Phone link: " + (linked && Bridge.LinkSource != null ? Bridge.LinkSource : linked ? "yes" : "missing"));
+        if (linked) parts.Add(s.WifiPeer != null ? "Wi-Fi link to phone: connected (" + s.WifiPeer + ")" : "Wi-Fi link to phone: not connected");
         if (s.RelayOk == true) parts.Add("relay reachable (checked " + s.RelayCheckedAt.ToLocalTime().ToString("HH:mm") + ")");
         else if (s.RelayOk == false) parts.Add("relay not reachable");
         if (s.LastCheckIn != DateTime.MinValue) parts.Add("last check-in to your phone " + s.LastCheckIn.ToLocalTime().ToString("HH:mm"));
@@ -416,6 +425,7 @@ class StatusForm : Form
         s.Terminals.Add(new Bridge.TerminalStatus { Name = "Ultima Markets", Open = false });
         s.RelayOk = true;
         s.RelayCheckedAt = DateTime.UtcNow;
+        s.WifiPeer = "192.168.1.23";
         s.LastCheckIn = DateTime.UtcNow.AddMinutes(-4);
         s.SentToday = 7;
         s.Recent.Add(new Bridge.SentRecord { Time = DateTime.UtcNow.AddMinutes(-1), Terminal = "Fusion Markets", Text = "SMA engulf: M5 CHFJPY SELL | engulfing after SMA20 touch, below PP", How = "details, no ring" });

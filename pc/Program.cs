@@ -15,6 +15,8 @@
 //   --check-link          exit code 0 = linked (and the same link as %USERPROFILE%\MT5PcAlarm\link.txt if
 //                         that exists), 2 = not linked, 3 = a different link; sends nothing
 //   --vector F            write the encryption test vector (fixed test key) to file F
+//   --selftest            check the Wi-Fi link's proofs against fixed values (exit code 0 = right)
+//   --direct-peer H:P     (with --portable, for tests) connect to H:P instead of searching the Wi-Fi
 //   --make-icon F         write the app icon to F (.ico)
 //   --snapshot F          draw the window with sample data to F (.png), for checking its layout
 //
@@ -35,9 +37,11 @@ static class Program
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "MT5PcAlarm");
     public static readonly string InstalledExe = Path.Combine(InstallDir, "MT5PcAlarm.exe");
 
-    const string MutexName = "Local\\MT5PcAlarm";
-    public const string ShowEventName = "Local\\MT5PcAlarm.Show";
-    public const string QuitEventName = "Local\\MT5PcAlarm.Quit";
+    // A --portable copy (for tests) has its own, so it can run next to the installed app.
+    static string instance = "Local\\MT5PcAlarm";
+    static string MutexName { get { return instance; } }
+    public static string ShowEventName { get { return instance + ".Show"; } }
+    public static string QuitEventName { get { return instance + ".Quit"; } }
 
     [DllImport("user32.dll")]
     static extern bool SetProcessDPIAware();
@@ -48,9 +52,16 @@ static class Program
         ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
         string self = Application.ExecutablePath;
         bool portable = Has(args, "--portable");
+        if (portable) instance += ".Portable";
         Bridge.Init(portable ? Path.GetDirectoryName(self) : InstallDir);
 
         if (Has(args, "--vector")) return Bridge.WriteVector(After(args, "--vector"));
+        if (Has(args, "--selftest")) return Bridge.SelfTest();
+        if (Has(args, "--direct-peer"))
+        {
+            string[] hp = After(args, "--direct-peer").Split(':');
+            DirectLink.FixedPeer = new IPEndPoint(IPAddress.Parse(hp[0]), int.Parse(hp[1]));
+        }
         if (Has(args, "--make-icon"))
         {
             Icons.SaveAppIcon(After(args, "--make-icon"));
@@ -59,6 +70,8 @@ static class Program
         if (Has(args, "--test"))
         {
             if (!Bridge.LoadLink()) return 2;
+            // Only with --direct-peer: a second link from here would take the phone's from the running app.
+            if (DirectLink.FixedPeer != null) Bridge.StartWifiOnly(5000);
             return Bridge.SendTest() == null ? 0 : 1;
         }
         if (Has(args, "--check-link")) return Bridge.CheckLink(Path.Combine(InstallDir, "link.txt"));

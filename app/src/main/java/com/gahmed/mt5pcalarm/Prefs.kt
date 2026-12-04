@@ -42,6 +42,9 @@ class Prefs(context: Context) {
     var notificationPermissionAsked: Boolean
         get() = sp.getBoolean(K_NOTIF_ASKED, false)
         set(value) = sp.edit().putBoolean(K_NOTIF_ASKED, value).apply()
+    var localNetworkAsked: Boolean
+        get() = sp.getBoolean(K_LOCAL_NETWORK_ASKED, false)
+        set(value) = sp.edit().putBoolean(K_LOCAL_NETWORK_ASKED, value).apply()
 
     fun isQuietNow(now: LocalTime = LocalTime.now()): Boolean =
         quietEnabled && AlertRules.inQuietHours(quietStart, quietEnd, now)
@@ -111,6 +114,12 @@ class Prefs(context: Context) {
         set(value) {
             sp.edit().putString(K_SEEN_IDS, value).commit()
         }
+    /** The PC's message ids already acted on, whichever way each came ([Delivery]). */
+    var seenMids: String
+        get() = sp.getString(K_SEEN_MIDS, null).orEmpty()
+        set(value) {
+            sp.edit().putString(K_SEEN_MIDS, value).commit()
+        }
     /** Connection checks in a row that found the app not connected. */
     var missedChecks: Int
         get() = sp.getInt(K_MISSED_CHECKS, 0)
@@ -135,6 +144,7 @@ class Prefs(context: Context) {
         // v2: shows the guide once more, for the battery saver steps.
         private const val K_SETUP_DONE = "setup_done_v2"
         private const val K_NOTIF_ASKED = "notification_permission_asked"
+        private const val K_LOCAL_NETWORK_ASKED = "local_network_asked"
         private const val K_KNOWN_TERMINALS = "known_terminals"
         private const val K_MUTED = "muted_terminals"
         private const val K_PC_LAST_SEEN = "pc_last_seen"
@@ -143,6 +153,7 @@ class Prefs(context: Context) {
         private const val K_LINKED_SINCE = "linked_since"
         private const val K_LAST_MESSAGE_TIME = "last_message_time"
         private const val K_SEEN_IDS = "seen_ids"
+        private const val K_SEEN_MIDS = "seen_mids"
         private const val K_MISSED_CHECKS = "missed_checks"
         private const val K_HISTORY = "history"
     }

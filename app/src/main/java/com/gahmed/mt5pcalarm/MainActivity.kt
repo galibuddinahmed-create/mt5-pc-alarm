@@ -123,6 +123,8 @@ class MainActivity : Activity() {
             "MT5 PC Alarm ${BuildConfig.VERSION_NAME} · ${Build.MODEL} · Android ${Build.VERSION.RELEASE} · ${Build.VERSION.INCREMENTAL}",
             report.title,
             report.checks.joinToString("\n") { it.line },
+            "Wi-Fi link: " + (DirectLink.peer?.let { "linked to $it" } ?: "not linked") +
+                (if (DirectLink.localNetworkAllowed(this)) "" else " (not allowed)"),
             "Last connection error: ${Relay.lastError ?: "none"}",
             "--- log",
             Diary.text(this),

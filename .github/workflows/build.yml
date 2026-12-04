@@ -124,6 +124,9 @@ jobs:
           # Sanity check without sending anything: the built app must find its link.
           $p = Start-Process "$PWD\out\MT5-PC-Alarm-Windows.exe" -ArgumentList '--check-link' -PassThru -Wait
           if ($p.ExitCode -ne 0) { throw "The built app isn't linked (check-link exit code $($p.ExitCode))." }
+          # The Wi-Fi link's proofs must match the phone's (fixed test values).
+          $p = Start-Process "$PWD\out\MT5-PC-Alarm-Windows.exe" -ArgumentList '--selftest' -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw "The Wi-Fi link self-test failed (exit code $($p.ExitCode))." }
 
       - name: Upload the app to this run
         uses: actions/upload-artifact@v7

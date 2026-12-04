@@ -55,6 +55,7 @@ object Watchdog {
         }
         Diary.stillAlive(context)
         LinkService.start(context)
+        DirectLink.ensure(context)
         Relay.checkHealth(context)
         Relay.poll(context, minGapMs = 20_000L) {
             warnIfCutOff(context)
@@ -64,13 +65,14 @@ object Watchdog {
 
     /** The service's tick. */
     fun tick(context: Context) {
+        DirectLink.ensure(context)
         Relay.checkHealth(context)
         Relay.poll(context, minGapMs = PERIOD_MS)
     }
 
     private fun warnIfCutOff(context: Context) {
         val prefs = Prefs(context)
-        if (Relay.streamIsFresh() || Relay.backupWorks()) {
+        if (DirectLink.isLinked() || Relay.streamIsFresh() || Relay.backupWorks()) {
             if (prefs.missedChecks >= CHECKS_BEFORE_WARNING) Diary.add(context, "Getting through again")
             if (prefs.missedChecks > 0) prefs.missedChecks = 0
             Notifier.clearProblem(context)

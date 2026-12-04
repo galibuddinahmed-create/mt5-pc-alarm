@@ -5,6 +5,8 @@ key and LINK_RELAY=http://10.0.2.2:8765/), so the real topic and the owner's pho
 
 Every case: put the phone in a hostile state (15%, battery saver, screen off, deep Doze, ...), send a
 sealed alert the way the PC does, and time how long until the alarm sound is really playing.
+
+The Wi-Fi link cases play the PC through `adb forward` (the protocol is in tests/direct_reference.py).
 """
 import base64
 import hashlib
@@ -12,6 +14,7 @@ import hmac
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import threading
@@ -19,6 +22,9 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import direct_reference as dref  # noqa: E402
 
 APP = "com.gahmed.mt5pcalarm"
 TOPIC = os.environ["LINK_TOPIC"]
@@ -146,16 +152,50 @@ def seal(text):
 last_label = ""
 
 
-def send_alert(label):
+def new_alert(label):
     """Every alert has its own text, so one case can't pass on the alarm of the case before it."""
     global last_label
     last_label = f"{label} #{os.urandom(3).hex()}"
-    label = last_label
     now = int(time.time() * 1000)
-    relay.publish(seal(json.dumps({
-        "v": 1, "type": "alerts", "sent": now,
-        "alerts": [{"time": now, "terminal": "Emulator MT5", "source": "", "text": label}],
-    })))
+    return json.dumps({
+        "v": 1, "type": "alerts", "sent": now, "mid": os.urandom(6).hex(),
+        "alerts": [{"time": now, "terminal": "Emulator MT5", "source": "", "text": last_label}],
+    })
+
+
+def send_alert(label):
+    relay.publish(seal(new_alert(label)))
+
+
+# ---- the Wi-Fi link, playing the PC -----------------------------------------------------------
+
+KEYS = dref.Keys(SECRET)
+
+
+def wifi_connect(seconds=60):
+    """Links to the phone like the PC does. Retries while the app isn't listening yet."""
+    adb("forward", f"tcp:{dref.PORT}", f"tcp:{dref.PORT}")
+    last = None
+    end = time.time() + seconds
+    while time.time() < end:
+        try:
+            return dref.pc_connect(KEYS, "127.0.0.1", dref.PORT, timeout=5)
+        except Exception as e:
+            last = e
+            time.sleep(1)
+    raise RuntimeError(f"couldn't link to the phone over the Wi-Fi port: {last}")
+
+
+def wifi_ping(sock):
+    """Pings like the PC; True if the phone answered with a sealed pong."""
+    dref.send_frame(sock, seal(json.dumps({"v": 1, "type": "ping", "t": int(time.time() * 1000)})))
+    sock.settimeout(10)
+    answer = KEYS.open(dref.read_frame(sock))
+    return answer is not None and json.loads(answer).get("type") == "pong"
+
+
+def diary():
+    return sh(f"cat /data/user_de/0/{APP}/shared_prefs/mt5_pc_alarm_diary.xml")
 
 
 # ---- the phone --------------------------------------------------------------------------------
@@ -394,6 +434,98 @@ def case_before_unlock():
         sh("locksettings clear --old 1234")
 
 
+def case_wifi(name, saver=True):
+    """Only over the Wi-Fi link: the relay never gets this alert."""
+    relaxed()
+    link = wifi_connect()
+    try:
+        if saver:
+            saving_battery()
+            time.sleep(15)
+        if not wifi_ping(link):
+            record(name, False, "the phone didn't answer the ping")
+            return
+        dref.send_frame(link, seal(new_alert(name)))
+        arrived = wait_for(alert_shown, 10, 0.25)
+        if arrived is None:
+            record(name, False, "alert sent over the Wi-Fi link didn't arrive within 10s")
+            return
+        sounded = wait_for(alarm_sounding, 8, 0.5)
+        if sounded is None:
+            record(name, False, f"arrived after {arrived:.1f}s, but no alarm sound")
+            return
+        if "Alert came by Wi-Fi" not in diary():
+            record(name, False, "rang, but the log doesn't say it came by Wi-Fi")
+            return
+        record(name, True, f"arrived after {arrived:.1f}s and sounded")
+    finally:
+        link.close()
+
+
+def case_wifi_and_relay_once():
+    """The PC sends every message both ways; the phone must ring once."""
+    name = "Wi-Fi + relay copy of one alert rings once"
+    relaxed()
+    link = wifi_connect()
+    try:
+        message = new_alert("both ways")
+        dref.send_frame(link, seal(message))
+        if wait_for(alarm_sounding, 10, 0.25) is None:
+            record(name, False, "the Wi-Fi copy didn't ring")
+            return
+        stop_alarm()
+        relay.publish(seal(message))  # same mid, different encryption, as the PC sends it
+        again = wait_for(alarm_sounding, 20, 0.5)
+        record(name, again is None, "rang once" if again is None else f"rang again {again:.1f}s after the relay copy")
+    finally:
+        link.close()
+
+
+def case_wifi_wrong_key():
+    name = "Wi-Fi: a PC without the key is refused"
+    relaxed()
+    wifi_connect().close()  # it is listening
+    time.sleep(1)
+    stranger = dref.Keys(os.urandom(32))
+    sock = socket.create_connection(("127.0.0.1", dref.PORT), timeout=5)
+    try:
+        np_ = dref.read_exact(sock, 16)
+        nc = os.urandom(16)
+        sock.sendall(nc + stranger.proof(b"pc", np_, nc))
+        try:
+            dref.read_exact(sock, 32)
+            record(name, False, "the phone answered a PC with the wrong key")
+        except (OSError, ConnectionError):
+            record(name, True, "the phone hung up")
+    finally:
+        sock.close()
+
+
+def case_wifi_search():
+    """The PC finds the phone with a broadcast; here it arrives through the emulator's UDP redirect."""
+    name = "Wi-Fi: answers the PC's search"
+    relaxed()
+    redir = adb("emu", "redir", "add", f"udp:{dref.PORT}:{dref.PORT}")
+    u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    u.settimeout(3)
+    port = None
+    try:
+        for _ in range(5):
+            nonce, probe = dref.probe(KEYS)
+            u.sendto(probe, ("127.0.0.1", dref.PORT))
+            try:
+                data, _ = u.recvfrom(256)
+            except socket.timeout:
+                continue
+            port = dref.parse_reply(KEYS, data, nonce)
+            if port:
+                break
+    finally:
+        u.close()
+        adb("emu", "redir", "del", f"udp:{dref.PORT}")
+    record(name, bool(port), f"answered with TCP port {port}" if port else f"no answer (redir: {redir.strip()[:80]})")
+
+
 def case_update():
     """Installed over 1.0.6, never opened: it must reconnect by itself and keep what it had saved."""
     send_alert("on the old version")
@@ -442,6 +574,11 @@ def main():
     cases = [
         case_update,
         case_screen_on,
+        case_wifi_search,
+        lambda: case_wifi("Wi-Fi link: screen on", saver=False),
+        lambda: case_wifi("Wi-Fi link: 15%, battery saver, deep Doze"),
+        case_wifi_and_relay_once,
+        case_wifi_wrong_key,
         lambda: case_saver("15%, battery saver, deep Doze"),
         lambda: case_saver("same, battery optimisation left on", exempt=False),
         lambda: case_saver("same, Data saver on too", exempt=True, data_saver=True),

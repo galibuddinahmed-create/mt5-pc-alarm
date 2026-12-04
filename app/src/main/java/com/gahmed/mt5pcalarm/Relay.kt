@@ -317,17 +317,10 @@ object Relay {
             if (!ids.add(line.id)) return
             val saved = ids.serialize()
             val message = Link.crypto?.open(line.message)?.let { Payload.parse(it) }
-            val wake = wakeLock(app, "message").apply { acquire(30_000L) }
-            main.post {
-                try {
-                    if (message != null) Inbox.handle(app, message, line.time * 1000)
-                } finally {
-                    // Saved only now: if the phone kills the app before this, the alert is fetched again.
-                    prefs.seenIds = saved
-                    if (line.time > prefs.lastMessageTime) prefs.lastMessageTime = line.time
-                    // The alarm's player holds its own wake lock; this covers getting there.
-                    main.postDelayed({ if (wake.isHeld) wake.release() }, 5_000L)
-                }
+            Delivery.deliver(app, message, line.time * 1000, "the internet") {
+                // Saved only now: if the phone kills the app before this, the alert is fetched again.
+                prefs.seenIds = saved
+                if (line.time > prefs.lastMessageTime) prefs.lastMessageTime = line.time
             }
         }
     }
