@@ -191,7 +191,8 @@ object Health {
         val unsafe = extras.any { it.level == Level.BAD }
 
         val checks = listOfNotNull(connection, pc, mt5, alarm) + extras
-        val warnings = extras.size
+        // The Firebase line is shown green when it's ready; only the ones that aren't count as warnings.
+        val warnings = extras.count { it.level != Level.OK }
 
         val level: Level
         val title: String

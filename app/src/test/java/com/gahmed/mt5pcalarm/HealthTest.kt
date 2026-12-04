@@ -126,4 +126,23 @@ class HealthTest {
         assertEquals("✅ Ready – 1 warning", notAllowed.title)
         assertEquals(listOf("Phone setup guide → Allow devices on your Wi-Fi."), notAllowed.hints)
     }
+
+    private fun withPush(ready: Boolean) = facts(connection = Connection.WIFI).let {
+        Health.Facts(
+            it.connection, it.alarmsEnabled, it.quietUntil, it.alarmVolume, it.alarmVolumeMax,
+            it.dndBlocksAlarms, it.popupAllowed, it.batteryUnrestricted, it.pcLastSeen, it.pcState,
+            it.openTerminals, it.mutedTerminals, it.now, it.stamp, pushReady = ready,
+        )
+    }
+
+    @Test
+    fun firebaseReadyIsNotAWarning() {
+        // Seen on the POCO: every line green, title "Ready – 1 warning" (the green Firebase line was counted).
+        val ready = Health.evaluate(withPush(true))
+        assertEquals("✅ Ready – MT5 alerts will ring", ready.title)
+        assertEquals(Level.OK, ready.level)
+        assertTrue(ready.checks.any { it.text == "Backup through Google (Firebase) ready" })
+        assertTrue(ready.hints.isEmpty())
+        assertEquals("✅ Ready – 1 warning", Health.evaluate(withPush(false)).title)
+    }
 }
