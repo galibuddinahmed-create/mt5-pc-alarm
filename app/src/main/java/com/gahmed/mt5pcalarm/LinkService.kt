@@ -15,10 +15,11 @@ import android.os.Looper
 import android.os.PowerManager
 
 /**
- * Always runs, as a foreground service, which is what lets an app keep internet and wake locks in battery
- * saver and Doze. It keeps the phone's processor awake (the screen stays off), because a sleeping processor
- * stops every timer that would notice a dead connection. That costs some battery; the owner asked for the
- * alarm to ring no matter what (2026-11-22). Its permanent notification is the app's status.
+ * Always runs, as a foreground service, which is what lets an app keep network access and wake locks in
+ * battery saver and Doze: it listens for the PC on the Wi-Fi ([DirectLink]). It keeps the phone's processor
+ * awake (the screen stays off), so the Wi-Fi link answers at once. That costs some battery; the owner asked
+ * for the alarm to ring no matter what (2026-11-22). Firebase messages ([Push]) don't need it, but it starts
+ * again when one comes. Its permanent notification is the app's status.
  */
 class LinkService : Service() {
 
@@ -41,17 +42,13 @@ class LinkService : Service() {
                 PowerManager.ACTION_POWER_SAVE_MODE_CHANGED -> {
                     val on = context.systemService<PowerManager>().isPowerSaveMode
                     Diary.add(context, if (on) "Battery saver came on" else "Battery saver went off")
-                    // Android may cut open connections when this changes, without telling the app.
-                    Relay.restart(context, "battery saver changed")
-                    Relay.poll(context)
+                    DirectLink.ensure(context)
                 }
                 PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED,
                 Intent.ACTION_SCREEN_ON,
                 Intent.ACTION_SCREEN_OFF,
                 -> {
                     DirectLink.ensure(context)
-                    Relay.checkHealth(context)
-                    Relay.poll(context, minGapMs = 15_000L)
                 }
                 Intent.ACTION_BATTERY_LOW -> Diary.add(context, "Battery low")
             }
@@ -84,8 +81,10 @@ class LinkService : Service() {
             listenForChanges()
             handler.postDelayed(ticker, TICK_MS)
         }
+        val prefs = Prefs(this)
+        if (prefs.linkedSince == 0L) prefs.linkedSince = System.currentTimeMillis()
+        Net.watch(applicationContext)
         DirectLink.ensure(applicationContext)
-        Relay.start(applicationContext)
         Watchdog.schedule(this)
         return START_STICKY
     }
@@ -108,7 +107,6 @@ class LinkService : Service() {
         }
         if (running === this) running = null
         lastShown = null
-        Relay.stop()
         DirectLink.stop(this)
         awake?.let { if (it.isHeld) it.release() }
         Diary.add(this, "Service stopped; starting it again")
@@ -170,7 +168,6 @@ class LinkService : Service() {
         fun start(context: Context) {
             if (running != null) {
                 DirectLink.ensure(context)
-                Relay.start(context)
                 refresh(context)
                 return
             }

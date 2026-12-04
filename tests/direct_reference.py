@@ -7,9 +7,12 @@ The phone listens; the PC finds it and connects out, so the PC needs no firewall
                                                   + proof("reply", nonce, port).
 2. Handshake (TCP, that port): phone sends Np(16); PC sends Nc(16) + proof("pc", Np, Nc);
    phone sends proof("phone", Nc, Np). Unproven connections are dropped after 3 s.
-3. Frames: 4-byte big-endian length + an "m1." sealed message (the same sealing as the relay).
-   The PC sends the same JSON it sends the backup route (with a "mid", so the phone acts on it once),
+3. Frames: 4-byte big-endian length + an "m1." sealed message (the same sealing as Firebase messages).
+   The PC sends the same JSON it sends through Firebase (with a "mid", so the phone acts on it once),
    plus {"type":"ping"} every 20 s; the phone answers {"type":"pong"}. 50 s of silence = dead.
+   The phone says {"type":"hello","app":version,"push":its Firebase address} once linked, and
+   {"type":"ack","mid":mid} for each message it got; the PC sends a message through Firebase only if
+   that ack doesn't come within 2 s.
 
 proof(label, parts...) = HMAC-SHA256(authKey, label + parts); authKey = HMAC-SHA256(secret, "mt5pcalarm-auth").
 

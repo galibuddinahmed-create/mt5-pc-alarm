@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- To stay connected to the relay your PC sends its alerts through. -->
+    <!-- To talk to your PC over the Wi-Fi, and for Firebase (alerts when the phone isn't on the PC's Wi-Fi). -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- The Wi-Fi link: the PC finds the phone with a broadcast on the Wi-Fi, then connects to it. -->

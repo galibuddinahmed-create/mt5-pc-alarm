@@ -49,7 +49,7 @@ class SetupActivity : Activity() {
         heading("Phone setup")
         paragraph(
             "MT5 PC Alarm stays connected to your PC all the time – straight over your Wi-Fi when the phone " +
-                "is on the same Wi-Fi as the PC, over the internet when it isn't – so an alert rings within " +
+                "is on the same Wi-Fi as the PC, through Google (Firebase) when it isn't – so an alert rings within " +
                 "a second or two. Android phones hold back background apps to save battery – Xiaomi, Redmi and POCO " +
                 "phones especially. Do each step below once. You can come back here any time from " +
                 "“Phone setup guide”.\n\nThe app doesn't need to read your notifications or anything else on " +
@@ -112,9 +112,10 @@ class SetupActivity : Activity() {
                 "Open App info" to { openAppDetails() })
         }
 
-        step(n++, "Allow internet in the background",
-            "Switch on background data and “Unrestricted data” (or “Allow while Data saver is on”). If there " +
-                "is “Restrict data usage”, leave both Wi-Fi and mobile data allowed.",
+        step(n++, "Allow Wi-Fi and mobile data",
+            "The app talks to your PC over the Wi-Fi. Switch on background data and “Unrestricted data” (or " +
+                "“Allow while Data saver is on”). If there is “Restrict data usage”, leave both Wi-Fi and mobile " +
+                "data allowed.",
             null,
             "Open data settings" to { openDataSettings() })
         step(n++, "Turn up the alarm volume",

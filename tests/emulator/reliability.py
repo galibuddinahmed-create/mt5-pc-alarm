@@ -1,14 +1,14 @@
 """Does an alert from the PC ring the phone when Android is saving battery?
 
-Runs on an Android emulator against a fake ntfy relay on this machine (the app is built with a throwaway
-key and LINK_RELAY=http://10.0.2.2:8765/), so the real topic and the owner's phone are never involved.
+Runs on an Android emulator with a throwaway link key, so the real link and the owner's phone are never
+involved. This script plays the PC, the two ways it really sends:
+
+- The Wi-Fi link, through `adb forward` (the protocol is in tests/direct_reference.py).
+- Firebase: real messages through the owner's Firebase project, to the throwaway link's topic or this
+  emulator's own address (which the app tells the "PC" over the Wi-Fi link), never the owner's phone.
 
 Every case: put the phone in a hostile state (15%, battery saver, screen off, deep Doze, ...), send a
-sealed alert the way the PC does, and time how long until the alarm sound is really playing.
-
-The Wi-Fi link cases play the PC through `adb forward` (the protocol is in tests/direct_reference.py).
-The Firebase cases send real Firebase messages (the owner's project; the throwaway link's topic, or this
-emulator's own address, which the app tells the "PC" over the Wi-Fi link).
+sealed alert, and time how long until the alarm sound is really playing.
 """
 import base64
 import hashlib
@@ -20,127 +20,22 @@ import socket
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import direct_reference as dref  # noqa: E402
 
 APP = "com.gahmed.mt5pcalarm"
-TOPIC = os.environ["LINK_TOPIC"]
 SECRET = base64.b64decode(os.environ["LINK_KEY"])
-PORT = 8765
-KEEPALIVE_S = 45  # what ntfy.sh really uses (measured 2026-11-22)
 
 NEW_APK = "app/build/outputs/apk/debug/app-debug.apk"
 out = Path("reliability-out")
 out.mkdir(exist_ok=True)
 results = []
-
-
-# ---- the fake relay ---------------------------------------------------------------------------
-
-class Relay:
-    def __init__(self):
-        self.lock = threading.Condition()
-        self.messages = []
-        self.streams = []
-        self.requests = []
-        self.hang_next_stream = False
-
-    def publish(self, body):
-        with self.lock:
-            self.messages.append({
-                "id": os.urandom(6).hex(), "time": int(time.time()), "event": "message",
-                "topic": TOPIC, "message": body,
-            })
-            self.lock.notify_all()
-
-    def live_streams(self):
-        return [s for s in self.streams if s["alive"] and not s["silent"]]
-
-    def silence_streams(self):
-        """The connection looks open to the phone, but nothing will ever arrive on it again."""
-        with self.lock:
-            for s in self.streams:
-                s["silent"] = True
-
-    def close_streams(self):
-        with self.lock:
-            for s in self.streams:
-                s["close"] = True
-            self.lock.notify_all()
-
-
-relay = Relay()
-
-
-class Handler(BaseHTTPRequestHandler):
-    protocol_version = "HTTP/1.1"
-
-    def log_message(self, *args):
-        pass
-
-    def chunk(self, event):
-        data = (json.dumps(event) + "\n").encode()
-        self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data))
-        self.wfile.flush()
-
-    def do_GET(self):
-        url = urlparse(self.path)
-        query = parse_qs(url.query)
-        poll = query.get("poll", ["0"])[0] == "1"
-        since = query.get("since", ["0"])[0]
-        since = time.time() - int(since[:-1]) * 60 if since.endswith("m") else float(since)
-        relay.requests.append((time.time(), "poll" if poll else "stream"))
-        if not poll and relay.hang_next_stream:
-            relay.hang_next_stream = False
-            time.sleep(1500)  # accepted, never answered
-            return
-        self.send_response(200)
-        self.send_header("Content-Type", "application/x-ndjson")
-        self.send_header("Transfer-Encoding", "chunked")
-        self.send_header("Connection", "close")
-        self.end_headers()
-        self.close_connection = True
-        me = {"alive": True, "silent": False, "close": False}
-        try:
-            if not poll:
-                relay.streams.append(me)
-                self.chunk({"id": os.urandom(4).hex(), "time": int(time.time()), "event": "open", "topic": TOPIC})
-            sent = 0
-            quiet_since = time.time()
-            while True:
-                with relay.lock:
-                    if not poll and sent >= len(relay.messages) and not me["close"]:
-                        relay.lock.wait(1)
-                    new = relay.messages[sent:]
-                    sent += len(new)
-                if me["close"]:
-                    break
-                if me["silent"]:
-                    time.sleep(1)
-                    continue
-                for m in new:
-                    if m["time"] >= int(since):
-                        self.chunk(m)
-                        quiet_since = time.time()
-                if poll:
-                    break
-                if time.time() - quiet_since >= KEEPALIVE_S:
-                    self.chunk({"id": os.urandom(4).hex(), "time": int(time.time()), "event": "keepalive"})
-                    quiet_since = time.time()
-            self.wfile.write(b"0\r\n\r\n")
-        except OSError:
-            pass
-        finally:
-            me["alive"] = False
 
 
 def seal(text):
@@ -169,8 +64,61 @@ def new_alert(label):
     })
 
 
-def send_alert(label):
-    relay.publish(seal(new_alert(label)))
+# ---- Firebase, playing the PC -----------------------------------------------------------------
+
+FCM = json.loads(os.environ.get("FCM_SERVICE_ACCOUNT") or "null")
+PUSH_TOPIC = "mt5pca-" + hmac.new(SECRET, b"mt5pcalarm-push", hashlib.sha256).digest()[:16].hex()
+_fcm_token = {}
+
+# The emulator's own Firebase address, once the app said it over the Wi-Fi link (else its topic is used).
+push_address = None
+
+
+def fcm_access_token():
+    if _fcm_token.get("until", 0) > time.time():
+        return _fcm_token["token"]
+    b64 = lambda b: base64.urlsafe_b64encode(b).rstrip(b"=")  # noqa: E731
+    now = int(time.time())
+    head = b64(json.dumps({"alg": "RS256", "typ": "JWT"}).encode())
+    claims = b64(json.dumps({"iss": FCM["client_email"], "scope": "https://www.googleapis.com/auth/firebase.messaging",
+                             "aud": "https://oauth2.googleapis.com/token", "iat": now, "exp": now + 3600}).encode())
+    with tempfile.NamedTemporaryFile("w", suffix=".pem", delete=False) as f:
+        f.write(FCM["private_key"])
+        key_file = f.name
+    try:
+        sig = subprocess.run(["openssl", "dgst", "-sha256", "-sign", key_file], input=head + b"." + claims,
+                             capture_output=True, check=True).stdout
+    finally:
+        os.remove(key_file)
+    form = urllib.parse.urlencode({"grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
+                                   "assertion": (head + b"." + claims + b"." + b64(sig)).decode()}).encode()
+    answer = json.load(urllib.request.urlopen("https://oauth2.googleapis.com/token", form, timeout=20))
+    _fcm_token.update(token=answer["access_token"], until=time.time() + 3000)
+    return answer["access_token"]
+
+
+def fcm_send(sealed, token=None, priority="HIGH"):
+    """Sends like the PC: alerts high priority, to this phone's address or (without one) its topic."""
+    target = {"token": token} if token else {"topic": PUSH_TOPIC}
+    body = json.dumps({"message": {**target, "data": {"m": sealed},
+                                   "android": {"priority": priority, "ttl": "43200s"}}}).encode()
+    request = urllib.request.Request(
+        f"https://fcm.googleapis.com/v1/projects/{FCM['project_id']}/messages:send", body,
+        {"Authorization": "Bearer " + fcm_access_token(), "Content-Type": "application/json"})
+    try:
+        urllib.request.urlopen(request, timeout=20).read()
+        return True, "sent"
+    except urllib.error.HTTPError as e:
+        return False, f"HTTP {e.code} {e.read()[:200]!r}"
+
+
+def send_alert(label, message=None, token="known"):
+    """An alert the way the PC sends it when the phone isn't on its Wi-Fi: through Firebase."""
+    if not FCM:
+        raise RuntimeError("the FCM_SERVICE_ACCOUNT secret is missing")
+    ok, detail = fcm_send(seal(message or new_alert(label)), token=push_address if token == "known" else token)
+    if not ok:
+        raise RuntimeError(f"Firebase refused it: {detail}")
 
 
 # ---- the Wi-Fi link, playing the PC -----------------------------------------------------------
@@ -217,64 +165,23 @@ def wifi_ping(sock):
         return False
 
 
-# ---- Firebase, playing the PC -----------------------------------------------------------------
-
-FCM = json.loads(os.environ.get("FCM_SERVICE_ACCOUNT") or "null")
-PUSH_TOPIC = "mt5pca-" + hmac.new(SECRET, b"mt5pcalarm-push", hashlib.sha256).digest()[:16].hex()
-_fcm_token = {}
-
-
-def fcm_access_token():
-    if _fcm_token.get("until", 0) > time.time():
-        return _fcm_token["token"]
-    b64 = lambda b: base64.urlsafe_b64encode(b).rstrip(b"=")  # noqa: E731
-    now = int(time.time())
-    head = b64(json.dumps({"alg": "RS256", "typ": "JWT"}).encode())
-    claims = b64(json.dumps({"iss": FCM["client_email"], "scope": "https://www.googleapis.com/auth/firebase.messaging",
-                             "aud": "https://oauth2.googleapis.com/token", "iat": now, "exp": now + 3600}).encode())
-    with tempfile.NamedTemporaryFile("w", suffix=".pem", delete=False) as f:
-        f.write(FCM["private_key"])
-        key_file = f.name
-    try:
-        sig = subprocess.run(["openssl", "dgst", "-sha256", "-sign", key_file], input=head + b"." + claims,
-                             capture_output=True, check=True).stdout
-    finally:
-        os.remove(key_file)
-    form = urllib.parse.urlencode({"grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
-                                   "assertion": (head + b"." + claims + b"." + b64(sig)).decode()}).encode()
-    answer = json.load(urllib.request.urlopen("https://oauth2.googleapis.com/token", form, timeout=20))
-    _fcm_token.update(token=answer["access_token"], until=time.time() + 3000)
-    return answer["access_token"]
-
-
-def fcm_send(sealed, token=None):
-    """Sends like the PC: high priority, to this phone's address or (without one) its topic."""
-    target = {"token": token} if token else {"topic": PUSH_TOPIC}
-    body = json.dumps({"message": {**target, "data": {"m": sealed},
-                                   "android": {"priority": "HIGH", "ttl": "43200s"}}}).encode()
-    request = urllib.request.Request(
-        f"https://fcm.googleapis.com/v1/projects/{FCM['project_id']}/messages:send", body,
-        {"Authorization": "Bearer " + fcm_access_token(), "Content-Type": "application/json"})
-    try:
-        urllib.request.urlopen(request, timeout=20).read()
-        return True, "sent"
-    except urllib.error.HTTPError as e:
-        return False, f"HTTP {e.code} {e.read()[:200]!r}"
+def hello_address(link, seconds=180):
+    """The Firebase address in the app's hello on this link (it says hello again once it has one)."""
+    end = time.time() + seconds
+    while time.time() < end:
+        try:
+            hello = wifi_read(link, "hello", end - time.time())
+        except (OSError, ValueError):
+            return None
+        if hello.get("push"):
+            return hello["push"]
+    return None
 
 
 def phone_push_address(seconds=180):
-    """The emulator's Firebase address, from the app's hello over the Wi-Fi link."""
     link = wifi_connect()
     try:
-        end = time.time() + seconds
-        while time.time() < end:
-            try:
-                hello = wifi_read(link, "hello", end - time.time())
-            except (OSError, ValueError):
-                return None
-            if hello.get("push"):
-                return hello["push"]
-        return None
+        return hello_address(link, seconds)
     finally:
         link.close()
 
@@ -334,6 +241,10 @@ def alert_shown():
     return last_label in sh("dumpsys notification --noredact")
 
 
+def service_running():
+    return "LinkService" in sh(f"dumpsys activity services {APP}")
+
+
 def as_root():
     adb("root")
     adb("wait-for-device")
@@ -349,6 +260,15 @@ def wait_boot():
 def stop_alarm():
     sh(f"am broadcast -n {APP}/.StopAlarmReceiver")
     wait_for(lambda: not alarm_sounding(), 15)
+
+
+def kill_app():
+    sh(f"am stopservice -n {APP}/.LinkService")
+    time.sleep(2)
+    pid = sh(f"pidof {APP}").strip()
+    if pid:
+        sh(f"kill -9 {pid}")
+    time.sleep(2)
 
 
 def saving_battery(exempt=True, data_saver=False):
@@ -374,6 +294,7 @@ def saving_battery(exempt=True, data_saver=False):
 
 def relaxed():
     stop_alarm()
+    sh("cmd connectivity airplane-mode disable")
     sh("cmd connectivity set-package-networking-enabled true " + APP)
     sh("cmd connectivity set-chain3-enabled false")
     sh("dumpsys deviceidle unforce")
@@ -384,17 +305,16 @@ def relaxed():
     sh(f"dumpsys deviceidle whitelist +{APP}")
     sh("input keyevent KEYCODE_WAKEUP")
     sh("wm dismiss-keyguard")
-    relay.hang_next_stream = False
     sh(f"am start -n {APP}/.MainActivity")
     time.sleep(2)
     sh("input keyevent KEYCODE_HOME")
-    if wait_for(lambda: bool(relay.live_streams()), 100) is None:
+    if wait_for(service_running, 30) is None:
         # A clean start, so one failure doesn't fail every case after it.
         sh(f"am force-stop {APP}")
         sh(f"am start -n {APP}/.MainActivity")
         time.sleep(3)
         sh("input keyevent KEYCODE_HOME")
-        wait_for(lambda: bool(relay.live_streams()), 60)
+        wait_for(service_running, 30)
     time.sleep(2)
 
 
@@ -425,6 +345,8 @@ def expect_ring(name, limit):
         return
     record(name, True, f"arrived after {arrived:.1f}s and sounded")
 
+
+# ---- Firebase cases (the phone away from the PC's Wi-Fi) --------------------------------------
 
 def case_screen_on():
     relaxed()
@@ -458,54 +380,57 @@ def case_cpu_awake():
     record("CPU kept awake to hear the PC", bool(held), held[0] if held else "no active wake lock")
 
 
-def case_silent_connection():
+def case_firebase_topic():
+    name = "Firebase to the topic, screen on"
     relaxed()
-    saving_battery()
-    relay.silence_streams()
-    send_alert("silent connection")
-    expect_ring("connection went silent", 90)
+    if wait_for(lambda: "Firebase backup ready" in diary(), 180, 5) is None:
+        record(name, False, "the app never subscribed to its Firebase topic")
+        return
+    before = diary().count("Alert came by Firebase")
+    send_alert(name, token=None)
+    expect_ring_by(name, 90, "Firebase", before)
 
 
-def case_hung_connect():
+def case_firebase(name, kill=False):
+    """Firebase only, to the phone's own address (as the PC sends once the Wi-Fi link told it)."""
     relaxed()
+    if not push_address:
+        record(name, False, "the app never said its Firebase address over the Wi-Fi link")
+        return
     saving_battery()
-    relay.hang_next_stream = True
-    relay.close_streams()
-    time.sleep(8)
-    if relay.hang_next_stream:
-        print("      note: the app hadn't tried to reconnect yet", flush=True)
-    send_alert("hung reconnect")
-    expect_ring("reconnect got stuck", 90)
+    time.sleep(15)
+    if kill:
+        kill_app()
+    before = diary().count("Alert came by Firebase")
+    send_alert(name)
+    expect_ring_by(name, 30, "Firebase", before)
 
 
-def case_killed():
-    relaxed()
-    saving_battery()
-    sh(f"am stopservice -n {APP}/.LinkService")
-    time.sleep(2)
-    pid = sh(f"pidof {APP}").strip()
-    if pid:
-        sh(f"kill -9 {pid}")
-    time.sleep(2)
-    send_alert("killed")
-    expect_ring("app killed in battery saver", 120)
-
-
-def case_blocked():
+def case_app_blocked():
+    """The phone keeps this app off the internet: Google Play services still brings Firebase messages."""
+    name = "the phone blocks the app's internet: Firebase still rings"
     relaxed()
     saving_battery()
     sh("cmd connectivity set-chain3-enabled true")
     sh("cmd connectivity set-package-networking-enabled false " + APP)
-    relay.silence_streams()
+    time.sleep(15)
+    send_alert(name)
+    expect_ring(name, 30)
+
+
+def case_offline():
+    name = "internet cut off for 2 min, then back"
+    relaxed()
+    saving_battery()
+    sh("cmd connectivity airplane-mode enable")
     time.sleep(100)
-    send_alert("blocked")
+    send_alert("offline")  # Firebase keeps it until the phone is back
     time.sleep(20)
     if alert_shown():
-        record("internet cut off for 2 min, then back", False, "test error: the internet wasn't really cut off")
+        record(name, False, "test error: the internet wasn't really cut off")
         return
-    sh("cmd connectivity set-package-networking-enabled true " + APP)
-    sh("cmd connectivity set-chain3-enabled false")
-    expect_ring("internet cut off for 2 min, then back", 75)
+    sh("cmd connectivity airplane-mode disable")
+    expect_ring(name, 120)
 
 
 def case_reboot():
@@ -536,8 +461,43 @@ def case_before_unlock():
         sh("locksettings clear --old 1234")
 
 
+def note_checkin_in_doze():
+    """Not pass/fail: how late a check-in (a normal-priority Firebase message) arrives in deep Doze."""
+    try:
+        measure_checkin_in_doze()
+    except Exception as e:
+        print(f"NOTE  check-in in deep Doze: couldn't measure ({e})", flush=True)
+
+
+def measure_checkin_in_doze():
+    relaxed()
+    saving_battery()
+    time.sleep(15)
+    name = f"Doze check {os.urandom(3).hex()}"
+    now = int(time.time() * 1000)
+    heartbeat = json.dumps({"v": 1, "type": "heartbeat", "sent": now, "mid": os.urandom(6).hex(), "bridge": "test",
+                            "started": False, "state": "on", "terminals": [{"name": name, "open": True}]})
+    ok, detail = fcm_send(seal(heartbeat), token=push_address, priority="NORMAL")
+    if not ok:
+        print(f"NOTE  check-in in deep Doze: Firebase refused it: {detail}", flush=True)
+        return
+    prefs = lambda: name in sh(f"cat /data/user_de/0/{APP}/shared_prefs/mt5_pc_alarm.xml")  # noqa: E731
+    took = wait_for(prefs, 60, 2)
+    if took is not None:
+        print(f"NOTE  check-in in deep Doze arrived after {took:.0f}s", flush=True)
+        return
+    sh("dumpsys deviceidle unforce")
+    sh("input keyevent KEYCODE_WAKEUP")
+    after = wait_for(prefs, 60, 2)
+    print("NOTE  check-in in deep Doze: held back for 60s+, " +
+          (f"arrived {after:.0f}s after the screen came on" if after is not None else "still not there 60s after"),
+          flush=True)
+
+
+# ---- Wi-Fi link cases (the phone on the PC's Wi-Fi) -------------------------------------------
+
 def case_wifi(name, saver=True):
-    """Only over the Wi-Fi link: the relay never gets this alert."""
+    """Only over the Wi-Fi link: Firebase never gets this alert."""
     relaxed()
     link = wifi_connect()
     try:
@@ -554,9 +514,34 @@ def case_wifi(name, saver=True):
         link.close()
 
 
-def case_wifi_and_relay_once():
-    """The PC sends every message both ways; the phone must ring once."""
-    name = "Wi-Fi + relay copy of one alert rings once"
+def case_wifi_ack():
+    """The phone confirms each message, so the PC doesn't send it through Firebase too."""
+    name = "Wi-Fi: the phone confirms each alert"
+    relaxed()
+    link = wifi_connect()
+    try:
+        saving_battery()
+        time.sleep(15)
+        message = new_alert(name)
+        mid = json.loads(message)["mid"]
+        sent = time.time()
+        dref.send_frame(link, seal(message))
+        try:
+            ack = wifi_read(link, "ack", 5)
+        except (OSError, ValueError):
+            record(name, False, "no confirmation within 5s (the PC would send it through Firebase too)")
+            return
+        took = time.time() - sent
+        ok = ack.get("mid") == mid and took <= 2.0
+        record(name, ok, f"confirmed after {took:.2f}s" if ack.get("mid") == mid else f"confirmed another message: {ack}")
+    finally:
+        link.close()
+        stop_alarm()
+
+
+def case_wifi_and_firebase_once():
+    """A Wi-Fi copy and a Firebase copy of one alert (the PC sends both if no confirmation came): one ring."""
+    name = "Wi-Fi + Firebase copy of one alert rings once"
     relaxed()
     link = wifi_connect()
     try:
@@ -566,11 +551,28 @@ def case_wifi_and_relay_once():
             record(name, False, "the Wi-Fi copy didn't ring")
             return
         stop_alarm()
-        relay.publish(seal(message))  # same mid, different encryption, as the PC sends it
-        again = wait_for(alarm_sounding, 20, 0.5)
-        record(name, again is None, "rang once" if again is None else f"rang again {again:.1f}s after the relay copy")
+        send_alert("both ways", message=message)  # same mid, different encryption, as the PC sends it
+        again = wait_for(alarm_sounding, 30, 0.5)
+        record(name, again is None, "rang once" if again is None else f"rang again {again:.1f}s after the Firebase copy")
     finally:
         link.close()
+
+
+def case_wifi_relink():
+    """The PC dials again (its old link looked dead): the new link takes over and delivers."""
+    name = "Wi-Fi: a new link from the PC takes over"
+    relaxed()
+    old = wifi_connect()
+    try:
+        new = wifi_connect()
+        try:
+            before = diary().count("Alert came by Wi-Fi")
+            dref.send_frame(new, seal(new_alert(name)))
+            expect_ring_by(name, 10, "Wi-Fi", before)
+        finally:
+            new.close()
+    finally:
+        old.close()
 
 
 def case_wifi_wrong_key():
@@ -618,92 +620,58 @@ def case_wifi_search():
     record(name, bool(port), f"answered with TCP port {port}" if port else f"no answer (redir: {redir.strip()[:80]})")
 
 
-def case_firebase_topic():
-    name = "Firebase to the topic, screen on"
-    if not FCM:
-        record(name, False, "test error: the FCM_SERVICE_ACCOUNT secret is missing")
-        return
-    relaxed()
-    if wait_for(lambda: "Firebase backup ready" in diary(), 180, 5) is None:
-        record(name, False, "the app never subscribed to its Firebase topic")
-        return
-    before = diary().count("Alert came by Firebase")
-    ok, detail = fcm_send(seal(new_alert(name)))
-    if not ok:
-        record(name, False, f"test error: Firebase refused it: {detail}")
-        return
-    expect_ring_by(name, 90, "Firebase", before)
-
-
-def case_firebase(name, kill=False):
-    """Firebase only, to the phone's own address (as the PC sends once the Wi-Fi link told it)."""
-    if not FCM:
-        record(name, False, "test error: the FCM_SERVICE_ACCOUNT secret is missing")
-        return
-    relaxed()
-    address = phone_push_address()
-    if not address:
-        record(name, False, "the app never said its Firebase address over the Wi-Fi link")
-        return
-    saving_battery()
-    time.sleep(15)
-    if kill:
-        sh(f"am stopservice -n {APP}/.LinkService")
-        time.sleep(2)
-        pid = sh(f"pidof {APP}").strip()
-        if pid:
-            sh(f"kill -9 {pid}")
-        time.sleep(2)
-    before = diary().count("Alert came by Firebase")
-    ok, detail = fcm_send(seal(new_alert(name)), token=address)
-    if not ok:
-        record(name, False, f"test error: Firebase refused it: {detail}")
-        return
-    expect_ring_by(name, 30, "Firebase", before)
-
+# ---- updating from the version on the owner's phone -------------------------------------------
 
 def case_update():
-    """Installed over 1.0.6, never opened: it must reconnect by itself and keep what it had saved."""
-    send_alert("on the old version")
+    """Installed over 1.0.18 (the last version with the relay), never opened: it must start by itself, keep
+    what it had saved, and ring."""
+    global push_address
+    name = "update from 1.0.18, not opened"
+    send_alert("on the old version", token=None)
     before = last_label
-    arrived = wait_for(alert_shown, 30) is not None
+    arrived = wait_for(alert_shown, 60) is not None
     stop_alarm()
     time.sleep(2)
-    installing = time.time()
     installed = adb("install", "-r", NEW_APK, timeout=180)
     if "Success" not in installed:
-        record("update from 1.0.6", False, "test error: couldn't install: " + installed[-200:])
+        record(name, False, "test error: couldn't install: " + installed[-200:])
         return
     if not arrived:
-        record("update from 1.0.6", False, "test error: the old version didn't get its alert")
+        record(name, False, "test error: the old version didn't get its alert")
         return
-    # Not live_streams(): the old version's connection looks open for a while after the update killed it.
-    if wait_for(lambda: any(t > installing and kind == "stream" for t, kind in list(relay.requests)), 120) is None:
-        record("update from 1.0.6", False, "didn't reconnect by itself")
+    # The update stopped the old version; whatever answers on the Wi-Fi port now is the new one, started by itself.
+    try:
+        link = wifi_connect(120)
+    except RuntimeError:
+        record(name, False, "didn't start listening for the PC by itself")
         return
+    try:
+        push_address = hello_address(link, 120)
+    finally:
+        link.close()
     kept = wait_for(lambda: before in sh(f"cat /data/user_de/0/{APP}/shared_prefs/mt5_pc_alarm.xml"), 20)
     if kept is None:
-        record("update from 1.0.6", False, "the saved settings and alert list were lost")
+        record(name, False, "the saved settings and alert list were lost")
         return
     if alert_shown():
-        record("update from 1.0.6", False, "rang again for an alert it had already rung for")
+        record(name, False, "rang again for an alert it had already rung for")
         return
     send_alert("after the update")
-    expect_ring("update from 1.0.6, not opened", 30)
+    expect_ring(name, 60)
 
 
 def main():
-    server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
-    server.daemon_threads = True
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-
     wait_boot()
     sh(f"pm grant {APP} android.permission.POST_NOTIFICATIONS")
     sh(f"dumpsys deviceidle whitelist +{APP}")
     sh("cmd audio set-volume 4 5")
     sh(f"am start -n {APP}/.MainActivity")
-    if wait_for(lambda: bool(relay.live_streams()), 90) is None:
-        print("FAIL  the app never connected to the test relay", flush=True)
+    if not FCM:
+        print("FAIL  the FCM_SERVICE_ACCOUNT secret is missing", flush=True)
+        return 1
+    # The old version (installed by the workflow) sets up Firebase first.
+    if wait_for(lambda: "Firebase backup ready" in diary(), 180, 5) is None:
+        print("FAIL  the app never set up Firebase", flush=True)
         (out / "never-connected.txt").write_text(adb("logcat", "-d", "-t", "3000"), encoding="utf-8")
         return 1
 
@@ -713,7 +681,9 @@ def main():
         case_wifi_search,
         lambda: case_wifi("Wi-Fi link: screen on", saver=False),
         lambda: case_wifi("Wi-Fi link: 15%, battery saver, deep Doze"),
-        case_wifi_and_relay_once,
+        case_wifi_ack,
+        case_wifi_and_firebase_once,
+        case_wifi_relink,
         case_wifi_wrong_key,
         case_firebase_topic,
         lambda: case_firebase("Firebase only: 15%, battery saver, deep Doze"),
@@ -723,14 +693,15 @@ def main():
         lambda: case_saver("same, Data saver on too", exempt=True, data_saver=True),
         case_long_sleep,
         case_cpu_awake,
-        case_silent_connection,
-        case_hung_connect,
-        case_killed,
-        case_blocked,
+        case_app_blocked,
+        case_offline,
+        note_checkin_in_doze,
         case_reboot,
         case_before_unlock,
     ]
     for case in cases:
+        if case is not case_update and push_address is None:
+            push_address_from_phone()
         try:
             case()
         except Exception as e:
@@ -739,10 +710,19 @@ def main():
     print("\n==== summary", flush=True)
     for name, ok, detail in results:
         print(f"{'PASS' if ok else 'FAIL'}  {name}: {detail}", flush=True)
-    print(f"{sum(ok for _, ok, _ in results)} of {len(results)} passed; "
-          f"{sum(kind == 'poll' for _, kind in relay.requests)} polls, "
-          f"{sum(kind == 'stream' for _, kind in relay.requests)} stream connections", flush=True)
+    print(f"{sum(ok for _, ok, _ in results)} of {len(results)} passed", flush=True)
     return 0 if all(ok for _, ok, _ in results) else 1
+
+
+def push_address_from_phone():
+    """If the update case didn't learn it: ask the app over the Wi-Fi link (once)."""
+    global push_address
+    try:
+        relaxed()
+        push_address = phone_push_address() or ""
+    except Exception as e:
+        print(f"      note: no Firebase address from the app ({e}); sending to its topic", flush=True)
+        push_address = ""
 
 
 if __name__ == "__main__":

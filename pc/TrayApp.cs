@@ -34,14 +34,18 @@ class Verdict
                 "from your GitHub Releases page and run it.", "not linked to your phone");
         }
         bool wifi = s.WifiPeer != null;
-        // Firebase working is enough on its own: it's the backup the phone relies on most.
+        // Away from this PC's Wi-Fi, alerts go through Firebase.
         bool pushWorks = s.PushConfigured && s.PushOk != false;
         bool pushDown = !s.PushConfigured || s.PushOk == false && now - s.PushFailingSince > TimeSpan.FromMinutes(1);
-        if (!wifi && pushDown && s.RelayOk == false && now - s.RelayFailingSince > TimeSpan.FromMinutes(1))
+        if (!wifi && pushDown)
         {
             return Make(Bad, "Can't reach your phone",
-                "The relay that passes alerts to your phone can't be reached (" + (s.RelayError ?? "no answer") + "). Check this " +
-                "PC's internet. Alerts are kept and sent when it's back, for up to 12 hours.", "no internet?");
+                !s.PushConfigured ?
+                    "Your phone isn't linked over this PC's Wi-Fi, and this copy has no Firebase key to reach it through the " +
+                    "internet. Download MT5-PC-Alarm-Windows.exe from your GitHub Releases page and run it." :
+                    "Your phone isn't linked over this PC's Wi-Fi, and Google's Firebase can't be reached (" +
+                    (s.PushError ?? "no answer") + "). Check this PC's internet. Alerts are kept and sent when it's back, " +
+                    "for up to 12 hours.", "can't reach your phone");
         }
         if (s.Terminals.Count == 0)
         {
@@ -54,17 +58,17 @@ class Verdict
                 "picked up within a minute.", "no MT5 open");
         }
         if (s.WindowProblem != null) return Make(Warn, "Alerts are slower than usual", s.WindowProblem, "alerts slower than usual");
-        if (!wifi && !pushWorks && s.RelayOk == false) return Make(Warn, "Reconnecting…", "Trying to reach the relay again (" + s.RelayError + ").", "reconnecting");
+        if (!wifi && !pushWorks) return Make(Warn, "Reconnecting…", "Trying to reach Firebase again (" + s.PushError + ").", "reconnecting");
         if (!wifi && s.Waiting > 0)
         {
-            return Make(Warn, s.Waiting + " alert message(s) waiting to be sent", "They go out as soon as the relay answers.",
+            return Make(Warn, s.Waiting + " alert message(s) waiting to be sent", "They go out as soon as Firebase answers.",
                 "alerts waiting");
         }
         if (wifi)
         {
             return Make(Ok, "Sending MT5 alerts to your phone",
                 "Watching " + string.Join(", ", open) + ". Your phone is linked over the Wi-Fi: an alert reaches it the " +
-                "moment it pops up here" + (s.RelayOk == false ? " (the internet backup can't be reached right now)." : "."),
+                "moment it pops up here" + (s.PushOk == false ? " (the internet backup can't be reached right now)." : "."),
                 "OK, Wi-Fi link, " + open.Count + " MT5 open");
         }
         return Make(Ok, "Sending MT5 alerts to your phone",
@@ -181,7 +185,7 @@ class TrayApp : ApplicationContext
                 }
                 else
                 {
-                    tray.ShowBalloonTip(8000, "Test alarm not sent", "Couldn't reach the relay: " + error + ". Check this PC's internet.",
+                    tray.ShowBalloonTip(8000, "Test alarm not sent", "Not sent: " + error + ".",
                         ToolTipIcon.Warning);
                 }
                 Refresh();
@@ -414,8 +418,6 @@ class StatusForm : Form
                 s.PushOk == false ? "Firebase backup: not reachable (" + s.PushError + ")" :
                 "Firebase backup: ready" + (s.PushDirect ? "" : " (phone's address not known yet)"));
         }
-        if (s.RelayOk == true) parts.Add("relay reachable (checked " + s.RelayCheckedAt.ToLocalTime().ToString("HH:mm") + ")");
-        else if (s.RelayOk == false) parts.Add("relay not reachable");
         if (s.LastCheckIn != DateTime.MinValue) parts.Add("last check-in to your phone " + s.LastCheckIn.ToLocalTime().ToString("HH:mm"));
         parts.Add("alerts today: " + s.SentToday);
         parts.Add("version " + Bridge.AppVersion);
@@ -432,8 +434,6 @@ class StatusForm : Form
         s.Terminals.Add(new Bridge.TerminalStatus { Name = "Fusion Markets", Open = true });
         s.Terminals.Add(new Bridge.TerminalStatus { Name = "LiteFinance", Open = false });
         s.Terminals.Add(new Bridge.TerminalStatus { Name = "Ultima Markets", Open = false });
-        s.RelayOk = true;
-        s.RelayCheckedAt = DateTime.UtcNow;
         s.WifiPeer = "192.168.1.23";
         s.PushConfigured = true;
         s.PushDirect = true;

@@ -3,16 +3,14 @@ plugins {
 }
 
 // GitHub Actions supplies the run number (so every build can update the previous one), the signing
-// key and the private PC link (relay topic + encryption key, the same values as the PC's link.txt).
+// key and the private PC link (link name + encryption key, the same values as the PC's link.txt).
 // Local builds without these produce an unsigned APK that isn't linked to a PC.
 val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
 val signingStoreFile: String? = System.getenv("SIGNING_STORE_FILE")?.takeIf { it.isNotBlank() }
 val linkTopic: String = System.getenv("LINK_TOPIC")?.trim().orEmpty()
-// Only the emulator test overrides the relay (with its fake one).
-val linkRelay: String = System.getenv("LINK_RELAY")?.trim().orEmpty().ifEmpty { "https://ntfy.sh/" }
 val linkKey: String = System.getenv("LINK_KEY")?.trim().orEmpty()
-// The Firebase backup route: this app's settings in the owner's Firebase project "mt5-pc-alarm" (GitHub
-// secrets FCM_*). Without them the app works without that backup.
+// Firebase, the way alerts come when the phone isn't on the PC's Wi-Fi: this app's settings in the owner's
+// Firebase project "mt5-pc-alarm" (GitHub secrets FCM_*). Without them the app only works on the PC's Wi-Fi.
 fun env(name: String): String = System.getenv(name)?.trim().orEmpty()
 
 android {
@@ -26,7 +24,6 @@ android {
         versionCode = ciRunNumber
         versionName = "1.0.$ciRunNumber"
         buildConfigField("String", "LINK_TOPIC", "\"$linkTopic\"")
-        buildConfigField("String", "LINK_RELAY", "\"$linkRelay\"")
         buildConfigField("String", "LINK_KEY", "\"$linkKey\"")
         buildConfigField("String", "FCM_PROJECT_ID", "\"${env("FCM_PROJECT_ID")}\"")
         buildConfigField("String", "FCM_APP_ID", "\"${env("FCM_APP_ID")}\"")
@@ -69,7 +66,7 @@ android {
 }
 
 dependencies {
-    // Firebase Cloud Messaging, the backup route (and its delivery before the first unlock after a restart).
+    // Firebase Cloud Messaging, the route when not on the PC's Wi-Fi (and its delivery before the first unlock after a restart).
     implementation(platform("com.google.firebase:firebase-bom:35.2.0"))
     implementation("com.google.firebase:firebase-messaging")
     implementation("com.google.firebase:firebase-messaging-directboot")

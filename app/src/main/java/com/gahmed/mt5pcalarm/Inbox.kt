@@ -6,11 +6,11 @@ import android.os.SystemClock
 /** Acts on what the PC sent. Runs on the main thread. */
 object Inbox {
 
-    fun handle(context: Context, message: PcMessage, relayTime: Long) {
+    fun handle(context: Context, message: PcMessage, receivedAt: Long) {
         val prefs = Prefs(context)
-        // Catching up after a reconnect brings older messages first; only the newest says how the PC is now.
-        val newest = relayTime >= prefs.pcLastSeen
-        if (newest) prefs.pcLastSeen = relayTime
+        // Messages held back while the phone was offline can come after newer ones; only the newest says how the PC is now.
+        val newest = receivedAt >= prefs.pcLastSeen
+        if (newest) prefs.pcLastSeen = receivedAt
         when (message) {
             is PcMessage.Heartbeat -> {
                 prefs.addKnownTerminals(message.terminals.map { it.name })

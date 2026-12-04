@@ -9,27 +9,30 @@ the alerts straight from your PC.
 ## How it works
 
 ```
-MT5 on the PC ──► MT5 PC Alarm (PC app)    ──► ntfy.sh relay ──► MT5 PC Alarm app (phone) ──► ⏰
-  Alert(...)       sees MT5's Alert window,      free, no          stays connected,
-                   locks each alert with         account;          unlocks the alert,
-                   your private key              sees only         rings
-                                                 locked text
+                                              ┌─► straight over your Wi-Fi ───────┐
+MT5 on the PC ──► MT5 PC Alarm (PC app) ──────┤   (phone on the PC's Wi-Fi)       ├──► MT5 PC Alarm app ──► ⏰
+  Alert(...)       sees MT5's Alert window,   └─► Google's Firebase ──────────────┘    (phone): unlocks
+                   locks each alert with          (anywhere else; sees only            the alert, rings
+                   your private key               locked text)
 ```
 
 - **On the PC**, **MT5 PC Alarm for Windows** (a small app with a bell icon by the clock) watches **every
   MT5** on the PC: Fusion Markets, FTMO, LiteFinance, Ultima Markets and City Traders Imperium. It starts
   automatically when you log in to Windows. It notices an alert two ways:
-  - **Instantly**, from MT5's **Alert** pop-up window, which it checks 4 times a second. The phone gets
+  - **Instantly**, from MT5's **Alert** pop-up window, which it checks 10 times a second. The phone gets
     the alert about 1 second after it pops up on the PC. If several alerts pop up at the same instant,
     the phone rings once and shows the newest one with **"+2 more"**. The window only shows the newest
     message, so the others' text follows about 30 seconds later, listed without ringing again.
   - **As a backup**, from each MT5's Experts log, where every alert appears as `Alert: …`. MT5 writes
     that log 25–40 seconds late, so it's only used to fill in the text of "+ more" alerts, and in case the
     window was ever missed. Then the alert still rings, just later.
-- The alerts travel through **ntfy.sh**, a free public relay. Each one is **encrypted** with a key that only
-  your PC and your copy of the app have. The relay can't read them, and nobody else can send fake alerts.
-- **On the phone**, the app stays connected to the relay, like a messaging app. When an alert arrives, it
-  rings your alarm sound at
+- Each alert is **encrypted** with a key that only your PC and your copy of the app have, so nobody on the
+  way can read it, and nobody else can send fake alerts. It travels one of two ways:
+  - **Straight over your Wi-Fi** when the phone is on the same Wi-Fi as the PC: a fraction of a second,
+    and it works even when the internet is down. The phone confirms it got it.
+  - **Through Google's push service (Firebase)** when the phone is elsewhere, or didn't confirm within 2
+    seconds. It reaches the phone anywhere it has internet, even in battery saver, usually within a second.
+- **On the phone**, when an alert arrives, the app rings your alarm sound at
   alarm volume, even on silent, and vibrates. It keeps ringing until you:
   - tap **Stop alarm** on the notification, or
   - swipe the notification away, or
@@ -39,18 +42,18 @@ MT5 on the PC ──► MT5 PC Alarm (PC app)    ──► ntfy.sh relay ──�
   ringing keeps it ringing.
 - It rings **day and night**. Quiet hours are in Settings if you want them, but they're off.
 - **If the phone was offline** (no signal, flight mode), alerts sent meanwhile arrive when it reconnects.
-  The relay keeps them for 12 hours. An alert from while the phone was switched on rings however late.
+  Firebase keeps them for 12 hours. An alert from while the phone was switched on rings however late.
   From while it was switched off, only the last 15 minutes ring.
 - The main screen shows the last alerts and whether each one rang. Settings has a switch for each MT5.
-- **Battery saver and low battery:** the app keeps the phone's processor awake (the screen stays off),
-  replaces a dead connection, and every minute also asks the relay for alerts by a second route. If the
-  phone closes the app, the one-minute check starts it again. This uses some extra battery. If nothing
-  gets through for 5 minutes, for any reason, you get a **Problem** notification.
-- It can't ring with no internet at all (it rings when internet is back), in **Ultra battery saver**, or
-  after **Force stop** until you open the app again.
+- **Battery saver and low battery:** the app keeps the phone's processor awake (the screen stays off) so
+  the Wi-Fi link answers at once, and Firebase wakes the phone for an alert even in deep sleep. If the
+  phone closes the app, a check every minute starts it again. This uses some extra battery. If for 5
+  minutes the phone has neither a Wi-Fi link to the PC nor internet, you get a **Problem** notification.
+- Away from the PC's Wi-Fi it can't ring with no internet (it rings when internet is back). It can't ring
+  in **Ultra battery saver**, or after **Force stop** until you open the app again.
 
-Alerts only come while the PC is on, logged in and online. If the PC sleeps, nothing comes until it
-wakes.
+Alerts only come while the PC is on and logged in; when the phone isn't on its Wi-Fi, the PC needs
+internet too. If the PC sleeps, nothing comes until it wakes.
 
 ## The status notification: is it ready to ring?
 
@@ -67,18 +70,22 @@ well and a ⚠ triangle when something needs a look.
 | ⚠️ Phone ready – no MT5 open | The PC is on, but no MT5 is running on it. |
 | 🌙 Quiet hours until 07:00 | Alerts are listed but don't ring (only if you switched quiet hours on). |
 | ❌ Won't ring – alarms switched off / alarm volume is 0 / Do Not Disturb | An alert would arrive but stay silent. |
-| ⏳ Connecting – not ready yet | Reconnecting, normally for a few seconds. |
-| ❌ Not connected – no internet | The phone is offline. Alerts sent meanwhile arrive later (up to 12 hours). |
+| ⏳ Connecting – not ready yet | Away from the PC's Wi-Fi and Google's Firebase isn't set up yet (normally a few seconds after installing). |
+| ❌ Not connected – no internet | Away from the PC's Wi-Fi and offline. Alerts sent meanwhile arrive later (up to 12 hours). |
 
 Pull the notification down to see the whole checklist and your last alert, for example:
 
 ```
-✅ Connected – listening for your PC
-✅ PC on – checked in 10:42
+✅ Connected to your PC over Wi-Fi – alerts are instant
+✅ PC on – linked over Wi-Fi
 ✅ MT5 open: Fusion Markets
 ✅ Alarm ready – alarm volume 5 of 7
+✅ Backup through Google (Firebase) ready
 Last alert: 10:35 · Fusion Markets · SmaEngulfScanner – rang
 ```
+
+Away from the PC's Wi-Fi the first line reads "Connected through Google (Firebase) – alerts in a second
+or two" and the PC line shows its last check-in.
 
 The main screen shows the same checklist, with what to do about anything that isn't ✅. The status updates
 every minute, as soon as you turn the screen on, and when the volume or Do Not Disturb changes.
@@ -205,11 +212,7 @@ quicker, but it only tests the link from the PC to the phone, not MT5 itself.
   Alert window). It's C#, compiled by the compiler that comes with Windows, so nothing needs installing.
 - `build.ps1` builds `MT5PcAlarm.exe`. GitHub runs it after writing the private link into `BakedLink.cs`.
 - `install.ps1` builds from this folder and installs. A copy built this way has no built-in link and uses
-  `%USERPROFILE%\MT5PcAlarm\link.txt`. That file holds the same relay topic and key as the GitHub secrets
+  `%USERPROFILE%\MT5PcAlarm\link.txt`. That file holds the same link name and key as the GitHub secrets
   `LINK_TOPIC` and `LINK_KEY`. If you ever make a new link, update those secrets, then install the newly
   built apps on the phone and the PC.
 - The log is `%USERPROFILE%\MT5PcAlarm\bridge.log`; **Open the log** in the window shows it.
-
-The relay's free tier allows 250 messages a day from your PC. Check-ins use about 100 a day, and alerts
-that pop up together count as one. That leaves room for about 140 alert bursts a day. Your busiest day so
-far had 27 alerts.

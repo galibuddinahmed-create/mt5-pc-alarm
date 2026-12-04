@@ -22,8 +22,9 @@ import kotlin.concurrent.thread
 /**
  * The Wi-Fi link: the main way alerts arrive when the phone is on the same Wi-Fi as the PC. The phone
  * listens; the PC finds it with a broadcast search and connects out, so the PC needs no firewall change.
- * Over the Wi-Fi an alert takes a fraction of a second and needs no internet. The protocol is written
- * out in tests/direct_reference.py.
+ * Over the Wi-Fi an alert takes a fraction of a second and needs no internet. The phone confirms each
+ * message ("ack" with its mid); the PC sends it through Firebase only if that doesn't come within 2
+ * seconds. The protocol is written out in tests/direct_reference.py.
  */
 object DirectLink {
 
@@ -183,7 +184,10 @@ object DirectLink {
                     writeFrame(output, crypto.seal("""{"v":1,"type":"pong","t":${System.currentTimeMillis()}}"""))
                     continue
                 }
-                Delivery.deliver(app, Payload.parse(json), System.currentTimeMillis(), "Wi-Fi")
+                val message = Payload.parse(json)
+                Delivery.deliver(app, message, System.currentTimeMillis(), "Wi-Fi")
+                // Got it: the PC needn't send this one through Firebase too.
+                message?.mid?.let { writeFrame(output, crypto.seal(ack(it))) }
             }
         } catch (e: Exception) {
             // Closed, timed out or garbled: the PC dials again.
@@ -233,6 +237,12 @@ object DirectLink {
             }
         }
     }
+
+    private fun ack(mid: String): String = JSONObject()
+        .put("v", 1)
+        .put("type", "ack")
+        .put("mid", mid)
+        .toString()
 
     private fun hello(): String = JSONObject()
         .put("v", 1)

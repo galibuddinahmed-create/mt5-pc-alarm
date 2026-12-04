@@ -84,8 +84,7 @@ class MainActivity : Activity() {
         Ringer.stop(this)
         LinkService.start(this)
         Push.start(this, now = true)
-        if (Relay.state == Relay.State.WAITING) Relay.restart(this, "app opened")
-        Relay.poll(this)
+        DirectLink.ensure(this)
         Events.onChange = { render() }
         handler.post(refresher)
     }
@@ -131,7 +130,11 @@ class MainActivity : Activity() {
                 Prefs(this).pushSubscribed -> "subscribed" + (if (Push.token != null) ", address known" else "")
                 else -> "not subscribed yet"
             },
-            "Last connection error: ${Relay.lastError ?: "none"}",
+            "Internet: " + when {
+                Net.isBlocked(this) -> "blocked for this app by the phone"
+                Net.hasInternet(this) -> "yes"
+                else -> "none"
+            },
             "--- log",
             Diary.text(this),
         ).joinToString("\n")

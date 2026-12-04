@@ -11,7 +11,7 @@ class HealthTest {
     private val now = 1_800_000_000_000L
 
     private fun facts(
-        connection: Connection = Connection.CONNECTED,
+        connection: Connection = Connection.FIREBASE,
         alarmsEnabled: Boolean = true,
         quietUntil: String? = null,
         alarmVolume: Int = 5,
@@ -44,8 +44,8 @@ class HealthTest {
         assertEquals(Level.BAD, report.level)
         assertEquals("❌ Not connected – no internet", report.title)
         assertEquals("No internet on this phone", report.summary)
-        assertEquals("⏳ Connecting – not ready yet", Health.evaluate(facts(connection = Connection.CONNECTING)).title)
-        assertEquals("⏳ Connecting – not ready yet", Health.evaluate(facts(connection = Connection.CHECKING)).title)
+        assertEquals("⏳ Connecting – not ready yet", Health.evaluate(facts(connection = Connection.FIREBASE_STARTING)).title)
+        assertEquals("⏳ Connecting – not ready yet", Health.evaluate(facts(connection = Connection.WIFI_ONLY)).title)
         assertEquals("❌ Not connected", Health.evaluate(facts(connection = Connection.STOPPED)).title)
     }
 
@@ -101,9 +101,30 @@ class HealthTest {
     }
 
     @Test
-    fun backupAndBlockedConnections() {
-        assertEquals("✅ Ready – MT5 alerts will ring", Health.evaluate(facts(connection = Connection.BACKUP)).title)
-        assertEquals("❌ Phone is blocking the internet", Health.evaluate(facts(connection = Connection.BLOCKED)).title)
+    fun firebaseConnection() {
+        val report = Health.evaluate(facts(connection = Connection.FIREBASE))
+        assertEquals("✅ Ready – MT5 alerts will ring", report.title)
+        assertTrue(report.checks.any { it.text.startsWith("Connected through Google (Firebase)") })
+        // The connection line says it; no separate Firebase line when not on the Wi-Fi.
+        assertTrue(report.checks.none { it.text.startsWith("Backup through Google") })
+    }
+
+    @Test
+    fun blockedInternetStillGetsFirebase() {
+        // Google Play services gets Firebase messages through a block on this app; only the Wi-Fi link is lost.
+        val blocked = facts().let {
+            Health.Facts(
+                it.connection, it.alarmsEnabled, it.quietUntil, it.alarmVolume, it.alarmVolumeMax,
+                it.dndBlocksAlarms, it.popupAllowed, it.batteryUnrestricted, it.pcLastSeen, it.pcState,
+                it.openTerminals, it.mutedTerminals, it.now, it.stamp, internetBlocked = true, pushReady = true,
+            )
+        }
+        val report = Health.evaluate(blocked)
+        assertEquals("✅ Ready – 1 warning", report.title)
+        assertEquals(
+            listOf("Phone setup guide → Battery saver: No restrictions, and Allow Wi-Fi and mobile data."),
+            report.hints,
+        )
     }
 
     @Test

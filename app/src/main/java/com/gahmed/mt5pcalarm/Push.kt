@@ -11,10 +11,11 @@ import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 
 /**
- * The backup route: Firebase Cloud Messaging, Google's push service (through Google Play services). The PC
- * sends every message this way too; an alert goes as a high-priority message, which wakes the phone even
- * in battery saver and Doze, from anywhere with internet. The app listens on a topic named from the link
- * secret, and tells the PC its own address (token) over the Wi-Fi link, so the PC can send straight to it.
+ * The way alerts come when the phone isn't on the PC's Wi-Fi (or the Wi-Fi link didn't confirm a message
+ * within 2 seconds): Firebase Cloud Messaging, Google's push service (through Google Play services). An
+ * alert goes as a high-priority message, which wakes the phone even in battery saver and Doze, from anywhere
+ * with internet; check-ins go as normal ones. The app listens on a topic named from the link secret, and
+ * tells the PC its own address (token) over the Wi-Fi link, so the PC can send straight to it.
  *
  * Set up from BuildConfig (the FCM_* build secrets), not google-services.json. Messages stay sealed with
  * the link key, so Firebase can't read them and nobody else can fake one.

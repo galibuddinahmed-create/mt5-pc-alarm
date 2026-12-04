@@ -1,7 +1,7 @@
 """Plays the phone's side of the Wi-Fi link on this PC, to test MT5 PC Alarm for Windows without a phone.
 
-    python tests/fake_phone.py --key <base64 link key> [--host 127.0.0.1] [--udp] [--no-pong] [--seconds 300]
-                               [--push-token T]
+    python tests/fake_phone.py --key <base64 link key> [--host 127.0.0.1] [--udp] [--no-pong] [--no-ack]
+                               [--seconds 300] [--push-token T]
 
 Then run a portable copy of the PC app next to a link.txt with the same key and
 "--direct-peer 127.0.0.1:47823" (or --udp to answer its Wi-Fi search). Prints what arrives, with times.
@@ -28,7 +28,7 @@ def say(text):
     print(f"{ts()}  {text}", flush=True)
 
 
-def serve(keys, sock, addr, pong, push_token):
+def serve(keys, sock, addr, pong, push_token, ack):
     try:
         if not d.phone_accept(keys, sock):
             say(f"REJECTED {addr}: wrong proof")
@@ -52,6 +52,9 @@ def serve(keys, sock, addr, pong, push_token):
             if o.get("sent"):
                 lag = f" (sent {time.time() * 1000 - o['sent']:.0f} ms ago)"
             say(f"MESSAGE{lag} {text}")
+            if ack and o.get("mid"):
+                # Like the app: "got it", so the PC doesn't send it through Firebase too.
+                d.send_frame(sock, keys.seal(json.dumps({"v": 1, "type": "ack", "mid": o["mid"]})))
     except Exception as e:
         say(f"link closed: {type(e).__name__} {e}")
     finally:
@@ -78,6 +81,7 @@ def main():
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--udp", action="store_true", help="also answer the PC's Wi-Fi search")
     ap.add_argument("--no-pong", action="store_true", help="never answer pings (the PC should give up after 50 s)")
+    ap.add_argument("--no-ack", action="store_true", help="never confirm messages (the PC should use Firebase after 2 s)")
     ap.add_argument("--seconds", type=float, default=300)
     ap.add_argument("--push-token", default="", help="the Firebase address to tell the PC")
     args = ap.parse_args()
@@ -96,7 +100,7 @@ def main():
             sock, addr = srv.accept()
         except socket.timeout:
             continue
-        threading.Thread(target=serve, args=(keys, sock, addr, not args.no_pong, args.push_token), daemon=True).start()
+        threading.Thread(target=serve, args=(keys, sock, addr, not args.no_pong, args.push_token, not args.no_ack), daemon=True).start()
     say("fake phone done")
 
 

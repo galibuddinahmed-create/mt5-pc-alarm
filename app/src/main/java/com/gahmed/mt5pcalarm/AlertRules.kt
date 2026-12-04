@@ -19,7 +19,7 @@ object AlertRules {
     /** An alert from while the phone was switched off only rings if it's newer than this. */
     const val MAX_AGE_WHILE_OFF_MS = 15 * 60_000L
 
-    /** An alert from while the phone was on rings however late, as far back as the relay keeps them. */
+    /** An alert from while the phone was on rings however late, as far back as Firebase keeps them (12 hours). */
     const val MAX_AGE_MS = 12 * 60 * 60_000L
 
     /** Older than this, a ring is marked as late. */
@@ -64,7 +64,7 @@ object AlertRules {
         }
     }
 
-    /** The relay may send a message again after a reconnect; remembers recent ids so it rings once. */
+    /** The PC sends each message every way it can; remembers recent ids so each rings once. */
     class SeenIds(saved: String, private val max: Int = 300) {
         private val ids = ArrayDeque(saved.split(',').filter { it.isNotBlank() })
 

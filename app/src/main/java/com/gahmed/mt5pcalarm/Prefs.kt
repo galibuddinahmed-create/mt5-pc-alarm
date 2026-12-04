@@ -70,7 +70,7 @@ class Prefs(context: Context) {
 
     // --- What the PC last said ----------------------------------------------------------
 
-    /** When the PC last sent anything (relay time, epoch ms). 0 = never. */
+    /** When the PC last sent anything (epoch ms, as it arrived). 0 = never. */
     var pcLastSeen: Long
         get() = sp.getLong(K_PC_LAST_SEEN, 0L)
         set(value) = sp.edit().putLong(K_PC_LAST_SEEN, value).apply()
@@ -99,21 +99,10 @@ class Prefs(context: Context) {
 
     // --- Bookkeeping --------------------------------------------------------------------
 
-    /** When the app first connected (epoch ms); alerts from before then don't ring. 0 = not yet. */
+    /** When the app first started listening (epoch ms); alerts from before then don't ring. 0 = not yet. */
     var linkedSince: Long
         get() = sp.getLong(K_LINKED_SINCE, 0L)
         set(value) = sp.edit().putLong(K_LINKED_SINCE, value).apply()
-    /** Relay time (epoch seconds) of the newest message received, to fetch missed ones after a reconnect. */
-    var lastMessageTime: Long
-        get() = sp.getLong(K_LAST_MESSAGE_TIME, 0L)
-        set(value) {
-            sp.edit().putLong(K_LAST_MESSAGE_TIME, value).commit()
-        }
-    var seenIds: String
-        get() = sp.getString(K_SEEN_IDS, null).orEmpty()
-        set(value) {
-            sp.edit().putString(K_SEEN_IDS, value).commit()
-        }
     /** The PC's message ids already acted on, whichever way each came ([Delivery]). */
     var seenMids: String
         get() = sp.getString(K_SEEN_MIDS, null).orEmpty()
@@ -155,8 +144,6 @@ class Prefs(context: Context) {
         private const val K_PC_TERMINALS = "pc_terminals"
         private const val K_PC_STATE = "pc_state"
         private const val K_LINKED_SINCE = "linked_since"
-        private const val K_LAST_MESSAGE_TIME = "last_message_time"
-        private const val K_SEEN_IDS = "seen_ids"
         private const val K_SEEN_MIDS = "seen_mids"
         private const val K_PUSH_SUBSCRIBED = "push_subscribed"
         private const val K_MISSED_CHECKS = "missed_checks"

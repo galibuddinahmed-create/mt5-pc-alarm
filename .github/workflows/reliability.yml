@@ -1,8 +1,8 @@
 name: Battery saver test
 
 # Runs on work branches: wait for it to be green before merging to main (main publishes at once).
-# It uses a throwaway link and a fake relay, never the real link, so the owner's phone can't ring (its Firebase
-# messages go to the throwaway link's topic or the emulator's own address).
+# It uses a throwaway link, never the real link, so the owner's phone can't ring (its Firebase messages go to
+# the throwaway link's topic or the emulator's own address).
 on:
   push:
     branches-ignore: [main]
@@ -23,7 +23,6 @@ jobs:
     env:
       LINK_TOPIC: emulatortest
       LINK_KEY: AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=
-      LINK_RELAY: http://10.0.2.2:8765/
       # The real Firebase project, but the throwaway link above gives a topic the owner's phone isn't on.
       FCM_PROJECT_ID: ${{ secrets.FCM_PROJECT_ID }}
       FCM_APP_ID: ${{ secrets.FCM_APP_ID }}
@@ -51,10 +50,13 @@ jobs:
       - name: Build the test app
         run: gradle --no-daemon --stacktrace :app:assembleDebug
 
-      # Behaves as v1.0.6; only its relay address can be set, so it can use the fake relay.
+      # v1.0.18, what the owner's phone runs (Wi-Fi link, Firebase and the old relay). Its relay is pointed
+      # at nothing, so it never touches the real ntfy.sh.
       - name: Build the old version, to update from
+        env:
+          LINK_RELAY: http://10.0.2.2:9/
         run: |
-          git worktree add "$RUNNER_TEMP/old" 79637fec0db744a0aef3dff691fbb0d075d99d0c
+          git worktree add "$RUNNER_TEMP/old" 8b9583a3f0a9476df04a1eb152408ee7c724bffc
           cd "$RUNNER_TEMP/old"
           gradle --no-daemon --stacktrace :app:assembleDebug
 

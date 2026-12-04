@@ -103,18 +103,6 @@ object Payload {
     }
 }
 
-/** One line of the relay's JSON stream: {"id":…,"time":…,"event":"message","message":…}. */
-class RelayLine(val event: String, val id: String, val time: Long, val message: String) {
-    companion object {
-        fun parse(line: String): RelayLine? = try {
-            val o = JSONObject(line)
-            RelayLine(o.optString("event"), o.optString("id"), o.optLong("time"), o.optString("message"))
-        } catch (e: Exception) {
-            null
-        }
-    }
-}
-
 /**
  * Opens what the PC bridge sends: "m1." + base64(iv | AES-256-CBC ciphertext | HMAC-SHA256 of both).
  * Both keys come from the shared 32-byte secret, so nobody on the way can read or fake an alert.

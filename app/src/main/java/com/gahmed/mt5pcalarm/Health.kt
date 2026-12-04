@@ -4,7 +4,6 @@ import android.app.ActivityManager
 import android.app.NotificationManager
 import android.content.Context
 import android.media.AudioManager
-import android.net.ConnectivityManager
 import android.os.Build
 import android.os.PowerManager
 
@@ -31,7 +30,11 @@ object Health {
             get() = checks.filter { it.level != Level.OK }.mapNotNull { it.hint }
     }
 
-    enum class Connection { WIFI, CONNECTED, BACKUP, CHECKING, CONNECTING, BLOCKED, NO_INTERNET, STOPPED, NOT_LINKED }
+    /**
+     * How an alert would reach the phone now: [WIFI] straight from the PC; otherwise through Google
+     * ([FIREBASE], once set up), which needs internet. [WIFI_ONLY]: a build without Firebase, not linked.
+     */
+    enum class Connection { WIFI, FIREBASE, FIREBASE_STARTING, WIFI_ONLY, NO_INTERNET, STOPPED, NOT_LINKED }
 
     /** The PC checks in every 15 minutes; after this long without one it's probably off, asleep or offline. */
     const val PC_QUIET_MS = 35 * 60_000L
@@ -54,10 +57,11 @@ object Health {
         val now: Long,
         val stamp: (Long) -> String,
         val backgroundRestricted: Boolean = false,
-        val dataSaverRestricted: Boolean = false,
+        /** The phone keeps this app off the internet: no Wi-Fi link (Firebase still gets through). */
+        val internetBlocked: Boolean = false,
         /** Android 17+: whether the user let the app talk to devices on the Wi-Fi (the PC). */
         val wifiAllowed: Boolean = true,
-        /** The Firebase backup: subscribed or not; null = this build has none. */
+        /** Firebase: subscribed or not; null = this build has none. */
         val pushReady: Boolean? = null,
     )
 
@@ -66,21 +70,19 @@ object Health {
     fun evaluate(f: Facts): Report {
         val connection = when (f.connection) {
             Connection.WIFI -> Check(Level.OK, "Connected to your PC over Wi-Fi – alerts are instant")
-            Connection.CONNECTED -> Check(Level.OK, "Connected – listening for your PC")
-            Connection.BACKUP -> Check(Level.OK, "Connected by the backup check – alerts up to a minute late")
-            Connection.CHECKING -> Check(Level.WARN, "Connection went quiet – reconnecting")
-            Connection.BLOCKED -> Check(
-                Level.BAD, "The phone is blocking this app's internet",
-                "Phone setup guide → Battery saver: No restrictions, and Allow internet in the background.",
+            Connection.FIREBASE -> Check(Level.OK, "Connected through Google (Firebase) – alerts in a second or two")
+            Connection.FIREBASE_STARTING -> Check(
+                Level.WARN, "Connecting to Google (Firebase)…",
+                "It needs internet and Google Play services. If this lasts more than a few minutes, open the app " +
+                    "again, or connect to your PC's Wi-Fi.",
             )
-            Connection.CONNECTING -> Check(
-                Level.WARN, "Connecting…",
-                "If this lasts more than a minute, check that the phone's internet works.",
+            Connection.WIFI_ONLY -> Check(
+                Level.WARN, "Waiting for your PC on the Wi-Fi",
+                "This copy of the app only gets alerts on your PC's Wi-Fi. Install the app again from the Releases link.",
             )
             Connection.NO_INTERNET -> Check(
                 Level.BAD, "No internet on this phone",
-                "Turn on Wi-Fi or mobile data. The app reconnects by itself, and alerts sent meanwhile still " +
-                    "arrive (up to 12 hours).",
+                "Turn on Wi-Fi or mobile data. Alerts sent meanwhile still arrive when it's back (up to 12 hours).",
             )
             Connection.STOPPED -> Check(
                 Level.BAD, "The connection isn't running",
@@ -155,7 +157,9 @@ object Health {
             else -> Check(Level.OK, "Alarm ready – alarm volume ${f.alarmVolume} of ${f.alarmVolumeMax}")
         }
 
-        val push = when (f.pushReady) {
+        // Linked over the Wi-Fi: Firebase is the backup, for when the phone leaves it. Otherwise the connection
+        // line above already says how Firebase is.
+        val push = if (!onWifi) null else when (f.pushReady) {
             null -> null
             true -> Check(Level.OK, "Backup through Google (Firebase) ready")
             false -> Check(
@@ -179,9 +183,9 @@ object Health {
                 Level.BAD, "The phone restricts this app in the background",
                 "Phone setup guide → Battery saver: No restrictions.",
             ),
-            if (!f.dataSaverRestricted) null else Check(
-                Level.WARN, "Data saver restricts this app",
-                "Phone setup guide → Allow internet in the background.",
+            if (!f.internetBlocked || onWifi) null else Check(
+                Level.WARN, "The phone blocks this app's internet – no Wi-Fi link to your PC",
+                "Phone setup guide → Battery saver: No restrictions, and Allow Wi-Fi and mobile data.",
             ),
             if (f.wifiAllowed) null else Check(
                 Level.WARN, "Not allowed to reach your PC over Wi-Fi – alerts come over the internet",
@@ -201,7 +205,6 @@ object Health {
                 level = Level.BAD
                 title = when (f.connection) {
                     Connection.NO_INTERNET -> "❌ Not connected – no internet"
-                    Connection.BLOCKED -> "❌ Phone is blocking the internet"
                     else -> "❌ Not connected"
                 }
             }
@@ -259,16 +262,16 @@ object Health {
         val prefs = Prefs(context)
         val now = System.currentTimeMillis()
         val audio = context.systemService<AudioManager>()
+        val blocked = Net.isBlocked(context)
         val connection = when {
             !Link.isConfigured -> Connection.NOT_LINKED
             DirectLink.isLinked() -> Connection.WIFI
-            Relay.streamIsFresh() -> Connection.CONNECTED
-            Relay.backupWorks() -> Connection.BACKUP
-            Relay.state == Relay.State.CONNECTED -> Connection.CHECKING
-            Relay.isBlocked(context) -> Connection.BLOCKED
-            !Relay.hasInternet(context) -> Connection.NO_INTERNET
             !LinkService.isRunning -> Connection.STOPPED
-            else -> Connection.CONNECTING
+            // Blocked: Google Play services still gets Firebase messages through.
+            !blocked && !Net.hasInternet(context) -> Connection.NO_INTERNET
+            !Push.isConfigured -> Connection.WIFI_ONLY
+            prefs.pushSubscribed -> Connection.FIREBASE
+            else -> Connection.FIREBASE_STARTING
         }
         return Facts(
             connection = connection,
@@ -287,8 +290,7 @@ object Health {
             stamp = { Times.stamp(context, it) },
             backgroundRestricted = Build.VERSION.SDK_INT >= 28 &&
                 context.systemService<ActivityManager>().isBackgroundRestricted,
-            dataSaverRestricted = context.systemService<ConnectivityManager>().restrictBackgroundStatus ==
-                ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED,
+            internetBlocked = blocked,
             wifiAllowed = DirectLink.localNetworkAllowed(context),
             pushReady = if (Push.isConfigured) prefs.pushSubscribed else null,
         )

@@ -9,8 +9,12 @@ The owner is a non-coder on a Xiaomi phone: explain manual steps plainly, Xiaomi
 
 ## Routes (owner's choice 2026-12-04: "use wifi as the base and firebase as backup")
 
-Every PC message carries a random `"mid"` and is sent **every way**; the phone's `Delivery` acts on each
-mid once (whichever copy is first; remembered only after `Inbox` handled it), logging "Alert came by X".
+Every PC message carries a random `"mid"`; the phone's `Delivery` acts on each mid once (whichever copy
+is first; remembered only after `Inbox` handled it), logging "Alert came by X". The PC sends over Wi-Fi
+if linked; the phone answers `{"type":"ack","mid":…}`; the Firebase copy goes only if no ack within
+`AckWait` (2 s) – sending every alert both ways would mean high-priority FCM messages that show nothing,
+which Google deprioritises. Not linked → Firebase at once. The ntfy.sh relay was retired 2026-12-05
+(owner's choice once Firebase rang on the POCO; v1.0.18 was the last with it).
 1. **Wi-Fi link** (`DirectLink.kt` / `pc/DirectLink.cs`, protocol in `tests/direct_reference.py`): the
    phone listens on TCP+UDP 47823 (MulticastLock only while unlinked); the PC broadcasts a search
    (255.255.255.255 + each subnet's broadcast), the phone answers unicast with its port, the PC connects
@@ -27,9 +31,9 @@ mid once (whichever copy is first; remembered only after `Inbox` handled it), lo
    id 4a559d2e…; private key in `%USERPROFILE%\MT5PcAlarm\fcm.json` + `fcm-key.pem` and secret
    FCM_SERVICE_ACCOUNT, baked into the exe as base64 `BakedLink.FcmKey`). Sends to the phone's token
    (learnt over Wi-Fi, saved in `push.txt`) else the topic; UNREGISTERED → back to the topic. Alerts
-   HIGH priority, check-ins NORMAL, ttl 12 h. Key 417e1ec6… (made in the console, its file was lost by
-   the browser pane) is unused.
-3. **ntfy.sh relay** (until the owner confirms Firebase works on the phone; then retire it).
+   HIGH priority, check-ins NORMAL, ttl 12 h, data ≤ 4 KB (plaintext kept ≤ 2800 bytes). Google Play
+   services receives them, so they arrive even when the phone blocks this app's own internet. Key
+   417e1ec6… (made in the console, its file was lost by the browser pane) is unused.
 
 ## Build
 
@@ -53,13 +57,13 @@ mid once (whichever copy is first; remembered only after `Inbox` handled it), lo
 
 ## How it fits together
 
-- Bridge engine (`Bridge.cs`, engine 2.0) runs on a background thread of the tray app; restarts its loop
-  after an exception; `GetStatus()` feeds the window/icon (Verdict: red = not linked or relay unreachable
-  > 1 min, amber = no MT5 open / reconnecting / waiting, green otherwise); relay health = GET
-  `/v1/health` once a minute when nothing was sent. Quit from the tray sends a `closed` heartbeat (the
-  phone shows "PC app closed"); quitting for an update doesn't. 100 ms loop (engine 2.1; logs every
-  10th tick). Each backup route (Firebase, relay) has its own queue and back-off (`Route`, `Pump`);
-  Firebase is dry-run checked every 5 idle minutes for the status. **Instant path** (`AlertWindows.cs`): EnumWindows for `#32770`
+- Bridge engine (`Bridge.cs`, engine 2.1) runs on a background thread of the tray app; restarts its loop
+  after an exception; `GetStatus()` feeds the window/icon (Verdict: red = not linked, or no Wi-Fi link
+  and Firebase unreachable > 1 min / not set up; amber = no MT5 open / reconnecting / waiting; green
+  otherwise). Quit from the tray sends a `closed` heartbeat (the phone shows "PC app closed"); quitting
+  for an update doesn't. 100 ms loop (logs every 10th tick). Firebase is a `Route` with its own queue and
+  back-off (`Pump`, which also drops messages the phone acked and holds Wi-Fi-sent ones for `AckWait`);
+  dry-run checked every 5 idle minutes for the status. `MT5PCA_VERBOSE=1` also logs each check-in. **Instant path** (`AlertWindows.cs`): EnumWindows for `#32770`
   "Alert" dialogs of terminal64.exe processes, **hidden ones too** (closing the Alert window only hides it
   and its list keeps every alert since MT5 started; skipping hidden windows at start-up made old rows look
   new – "+4 more" bug, 2026-11-18); per window handle tracks LVM_GETITEMCOUNT of its
@@ -72,7 +76,7 @@ mid once (whichever copy is first; remembered only after `Inbox` handled it), lo
   (measured 2026-11-18). `SkipAlreadySent` drops log alerts matching a window-sent text (same terminal,
   ≤10 min), sends those matching a text-unknown "+more" slot as `silent` (window time), and sends the
   rest normally (window missed). MT5 deletes old logs at start-up: a vanished previous file is skipped.
-  Alerts are sealed and POSTed to `https://ntfy.sh/<topic>` with `Firebase: no`. Heartbeat on start,
+  Alerts are sealed and sent by `Queue` (Wi-Fi, then Firebase unless acked). Heartbeat on start,
   every 15 min and when the set of open terminal64.exe changes (checked each minute), with
   `state` "on"; a goodbye heartbeat (`sleep`/`shutdown`/`logoff`, 3 s timeout) from SystemEvents
   PowerModeChanged/SessionEnding, and an immediate one after resume. Resumes from `state.txt` if the last run
@@ -80,30 +84,28 @@ mid once (whichever copy is first; remembered only after `Inbox` handled it), lo
 - Sealing: `m1.` + base64(iv16 | AES-256-CBC | HMAC-SHA256(iv|ct)); enc/mac keys = HMAC-SHA256(secret,
   "mt5pcalarm-enc"/"mt5pcalarm-mac"). `LinkTest` holds a vector made by the real bridge: if either side
   changes, regenerate it with `--vector` and update the test.
-- App: `LinkService` (specialUse FGS, always on) holds a permanent partial wake lock: the owner wants
-  rings in battery saver no matter what (2026-11-22), and socket/Handler timers stop while the CPU sleeps.
-  Don't remove it to save battery without asking. Two ways in, both de-duplicated by message id:
-  `Relay`'s stream (`GET /<topic>/json?since=last-120s`; keepalive 45 s; dead after 75 s silence; judged
-  with elapsedRealtime; stuck attempts are abandoned by bumping `generation`, never waited for) and
-  `Relay.poll` (`poll=1`, every minute). A message is saved as seen only after `Inbox` has handled it.
-  `Watchdog` = exact alarm every minute (USE_EXACT_ALARM; unrestricted in Doze when exempt from battery
-  optimisation): restarts the service, checks the stream, polls (receiver goAsync + wake lock), posts a
-  Problem after 5 cut-off minutes. Not setAlarmClock (blocks whole-phone Doze, hijacks "next alarm").
+- App: `LinkService` (specialUse FGS, always on) runs the Wi-Fi listener and holds a permanent partial
+  wake lock: the owner wants rings in battery saver no matter what (2026-11-22). Don't remove it to save
+  battery without asking. Two ways in, de-duplicated by mid: `DirectLink` (Wi-Fi) and `PushService`
+  (Firebase). `Net` = has internet / blocked for this app + network callback. `Watchdog` = exact alarm
+  every minute (USE_EXACT_ALARM; unrestricted in Doze when exempt from battery optimisation): restarts the
+  service and the listener, retries Firebase setup, posts a Problem after 5 minutes with neither a Wi-Fi
+  link nor (internet + Firebase subscribed). Not setAlarmClock (blocks whole-phone Doze, hijacks "next
+  alarm"). Health connection: Wi-Fi / Firebase / Firebase starting / no internet / service stopped.
   `AlertRules.outcome`: an alert from while the phone was on rings up to 12 h late; from while it was off,
   15 min; before first connection, never. Prefs/Diary live in device-protected storage (`Storage.of`, moves
   old prefs) and the service/receivers are directBootAware, so it rings before the first unlock.
   `Ringer` plays USAGE_ALARM until stopped / cut-off, falls back to `Siren` (synthesised; 1.0.6 was silent when no ringtone opened). `Health.evaluate` (pure,
-  unit-tested) turns connection/backup/blocked, PC check-in/state (stale after 35 min), open MT5s, alarm
-  switch/volume/DND/quiet hours and battery/data restrictions into one verdict for the status notification
+  unit-tested) turns connection, PC check-in/state (stale after 35 min), open MT5s, alarm
+  switch/volume/DND/quiet hours and battery/background restrictions into one verdict for the status notification
   and main screen. `Diary` (kills with exit reason, blocks, gaps, saver, battery %) is what "Copy diagnostic
   report" copies: ask the owner for it before guessing about HyperOS.
 - `tests/emulator/reliability.py` + workflow "Battery saver test" (branches except main): Android 16, 15%,
-  saver, forced deep Doze, silent/stuck connection, kill, blocked internet, reboot, before unlock; fake
-  relay and throwaway key. **Work on a branch and wait for it to be green before merging to main**
-  (main publishes at once). It is stock Android: it can't prove HyperOS's own killing or blocking, nor
-  real CPU suspend.
-- ntfy.sh anonymous limits (checked 2026-11-18 via `/v1/account`): 250 messages/day per IP, messages
-  kept 12 h, body ≤ 4096 bytes (bridge keeps plaintext ≤ 2800 bytes).
+  saver, forced deep Doze, kill, app internet blocked, airplane mode 2 min, reboot, before unlock, update
+  from v1.0.18 (built from 8b9583a, its relay pointed at nothing); Wi-Fi ack/relink/wrong key/search;
+  throwaway key. Prints a NOTE (not pass/fail) on how late a NORMAL check-in arrives in deep Doze.
+  **Work on a branch and wait for it to be green before merging to main** (main publishes at once). It
+  is stock Android: it can't prove HyperOS's own killing or blocking, nor real CPU suspend.
 
 ## Decisions (owner's choices / defaults)
 
@@ -121,10 +123,12 @@ mid once (whichever copy is first; remembered only after `Inbox` handled it), lo
 - Testing the Wi-Fi link / Firebase on the PC without the phone: a `--portable` copy has its own instance
   name (`Local\MT5PcAlarm.Portable`), so it can run next to the installed app (MT5 test alerts would
   still reach the phone through the installed app). `python tests/fake_phone.py --key <throwaway key>
-  [--push-token T] [--no-pong]` plays the phone on 127.0.0.1:47823; run the copy with `--direct-peer
-  127.0.0.1:47823` (`--test` then also links and sends over Wi-Fi). Put a copy of fcm.json next to it
-  for Firebase (sends to the throwaway link's topic, which nobody listens on). Verified 2026-12-04:
-  handshake, check-in on link, pings, silence → redial, phone gone → down, bad token → topic.
+  [--push-token T] [--no-pong] [--no-ack]` plays the phone on 127.0.0.1:47823; run the copy with
+  `--direct-peer 127.0.0.1:47823` (`--test` then also links and sends over Wi-Fi). Put a copy of fcm.json
+  next to it for Firebase (sends to the throwaway link's topic, which nobody listens on; delete the copy
+  after). Verified 2026-12-04: handshake, check-in on link, pings, silence → redial, phone gone → down,
+  bad token → topic; 2026-12-05 with `MT5PCA_VERBOSE=1`: acked check-in not sent by Firebase, unacked
+  one sent by Firebase 2 s later.
 - The emulator test also plays the PC over `adb forward tcp:47823` (Wi-Fi cases; the UDP search via
   `adb emu redir`) and sends real Firebase messages (secret FCM_SERVICE_ACCOUNT) to the throwaway
   link's topic and to the emulator's token from its hello.

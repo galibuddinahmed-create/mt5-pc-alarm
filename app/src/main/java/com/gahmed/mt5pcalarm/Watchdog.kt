@@ -8,12 +8,12 @@ import android.os.Build
 import android.os.SystemClock
 
 /**
- * The safety net under the connection. An exact alarm every minute, which goes off in battery saver and
- * Doze and starts the app again if the phone killed it, does four things: makes sure the service runs,
- * replaces a dead or stuck stream, fetches alerts by the backup poll, and tells the user if nothing has
- * got through for [CHECKS_BEFORE_WARNING] minutes (whatever the cause, "no internet" included).
+ * The safety net. An exact alarm every minute, which goes off in battery saver and Doze and starts the app
+ * again if the phone killed it: makes sure the service runs and listens for the PC on the Wi-Fi, keeps
+ * trying to set up Firebase until it's ready, and tells the user if neither way could bring an alert for
+ * [CHECKS_BEFORE_WARNING] minutes (no Wi-Fi link to the PC, and no internet or no Firebase).
  *
- * The service's own 15-second tick ([tick]) does the same middle two, in case the phone delays alarms.
+ * The service's own 15-second tick ([tick]) also keeps the Wi-Fi listener running.
  *
  * Deliberately not setAlarmClock: that stops the whole phone entering Doze and takes over the lock
  * screen's "next alarm".
@@ -46,34 +46,29 @@ object Watchdog {
         }
     }
 
-    /** The one-minute alarm. [done] is called when the backup poll has finished. */
-    fun check(context: Context, done: () -> Unit) {
+    /** The one-minute alarm. Main thread. */
+    fun check(context: Context) {
         schedule(context)
-        if (!Link.isConfigured) {
-            done()
-            return
-        }
+        if (!Link.isConfigured) return
         Diary.stillAlive(context)
         LinkService.start(context)
         Push.start(context)
         DirectLink.ensure(context)
-        Relay.checkHealth(context)
-        Relay.poll(context, minGapMs = 20_000L) {
-            warnIfCutOff(context)
-            done()
-        }
+        warnIfCutOff(context)
     }
 
     /** The service's tick. */
     fun tick(context: Context) {
         DirectLink.ensure(context)
-        Relay.checkHealth(context)
-        Relay.poll(context, minGapMs = PERIOD_MS)
     }
+
+    /** Firebase is set up and Google can reach the phone (Google Play services gets through a block on this app). */
+    fun firebaseCanReach(context: Context): Boolean =
+        Push.isConfigured && Prefs(context).pushSubscribed && (Net.hasInternet(context) || Net.isBlocked(context))
 
     private fun warnIfCutOff(context: Context) {
         val prefs = Prefs(context)
-        if (DirectLink.isLinked() || Relay.streamIsFresh() || Relay.backupWorks()) {
+        if (DirectLink.isLinked() || firebaseCanReach(context)) {
             if (prefs.missedChecks >= CHECKS_BEFORE_WARNING) Diary.add(context, "Getting through again")
             if (prefs.missedChecks > 0) prefs.missedChecks = 0
             Notifier.clearProblem(context)
@@ -81,16 +76,14 @@ object Watchdog {
         }
         prefs.missedChecks += 1
         if (prefs.missedChecks < CHECKS_BEFORE_WARNING) return
+        val noInternet = !Net.hasInternet(context) && !Net.isBlocked(context)
         if (prefs.missedChecks == CHECKS_BEFORE_WARNING) {
-            Diary.add(context, "Cut off for $CHECKS_BEFORE_WARNING min (${Relay.lastError ?: "no answer"})")
+            Diary.add(context, "Cut off for $CHECKS_BEFORE_WARNING min (${if (noInternet) "no internet" else "Firebase not ready"})")
         }
-        val why = when {
-            Relay.isBlocked(context) ->
-                "The phone is blocking this app's internet, probably to save battery. Tap, then open the Phone setup guide."
-            !Relay.hasInternet(context) ->
-                "The phone has no internet. Alerts from your PC will ring when it's back."
-            else ->
-                "The phone has internet but can't reach the relay. Tap to open the app."
+        val why = if (noInternet) {
+            "The phone has no internet and isn't linked to your PC over Wi-Fi. Alerts from your PC will ring when it's back."
+        } else {
+            "Google (Firebase) isn't set up on this phone yet, and it isn't linked to your PC over Wi-Fi. Tap to open the app."
         }
         Notifier.postProblem(context, "MT5 alerts can't reach this phone right now", why)
     }

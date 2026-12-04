@@ -103,20 +103,6 @@ class LinkTest {
         assertNull(Payload.parse("not json"))
     }
 
-    @Test
-    fun parsesRelayLines() {
-        val line = RelayLine.parse(
-            "{\"id\":\"dO954P1w7RXy\",\"time\":1794995653,\"expires\":1795038853,\"event\":\"message\"," +
-                "\"topic\":\"x\",\"message\":\"m1.abc\"}"
-        )!!
-        assertEquals("message", line.event)
-        assertEquals("dO954P1w7RXy", line.id)
-        assertEquals(1794995653L, line.time)
-        assertEquals("m1.abc", line.message)
-        assertEquals("keepalive", RelayLine.parse("{\"id\":\"a\",\"time\":1,\"event\":\"keepalive\",\"topic\":\"x\"}")!!.event)
-        assertNull(RelayLine.parse("garbage"))
-    }
-
     // The Wi-Fi link's proofs, for the same test secret. Worked out by tests/direct_reference.py; the PC's
     // --selftest checks the same values, so phone and PC agree byte for byte.
     private fun hex(bytes: ByteArray) = bytes.joinToString("") { "%02x".format(it) }
