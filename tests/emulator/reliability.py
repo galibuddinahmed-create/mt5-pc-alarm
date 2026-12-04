@@ -101,7 +101,8 @@ def fcm_send(sealed, token=None, priority="HIGH"):
     """Sends like the PC: alerts high priority, to this phone's address or (without one) its topic."""
     target = {"token": token} if token else {"topic": PUSH_TOPIC}
     body = json.dumps({"message": {**target, "data": {"m": sealed},
-                                   "android": {"priority": priority, "ttl": "43200s"}}}).encode()
+                                   "android": {"priority": priority, "ttl": "43200s",
+                                               "direct_boot_ok": True}}}).encode()
     request = urllib.request.Request(
         f"https://fcm.googleapis.com/v1/projects/{FCM['project_id']}/messages:send", body,
         {"Authorization": "Bearer " + fcm_access_token(), "Content-Type": "application/json"})

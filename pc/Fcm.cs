@@ -124,9 +124,12 @@ static class Fcm
         for (int attempt = 0; attempt < 3; attempt++)
         {
             string target = device != null ? "\"token\":" + Json(device) : "\"topic\":" + Json(topic);
+            // direct_boot_ok: without it Google holds the message while the phone has restarted but nobody
+            // has typed the PIN yet, and the alarm wouldn't ring until the first unlock.
             string body = "{" + (validateOnly ? "\"validate_only\":true," : "") + "\"message\":{" + target +
                 ",\"data\":{\"m\":" + Json(sealedText) + "}" +
-                ",\"android\":{\"priority\":\"" + (urgent ? "HIGH" : "NORMAL") + "\",\"ttl\":\"43200s\"}}}";
+                ",\"android\":{\"priority\":\"" + (urgent ? "HIGH" : "NORMAL") +
+                "\",\"ttl\":\"43200s\",\"direct_boot_ok\":true}}}";
             string bearer = AccessToken(timeoutMs, out error);
             if (bearer == null) return false;
             string answer;

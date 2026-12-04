@@ -31,7 +31,8 @@ which Google deprioritises. Not linked → Firebase at once. The ntfy.sh relay w
    id 4a559d2e…; private key in `%USERPROFILE%\MT5PcAlarm\fcm.json` + `fcm-key.pem` and secret
    FCM_SERVICE_ACCOUNT, baked into the exe as base64 `BakedLink.FcmKey`). Sends to the phone's token
    (learnt over Wi-Fi, saved in `push.txt`) else the topic; UNREGISTERED → back to the topic. Alerts
-   HIGH priority, check-ins NORMAL, ttl 12 h, data ≤ 4 KB (plaintext kept ≤ 2800 bytes). Google Play
+   HIGH priority, check-ins NORMAL, ttl 12 h, `direct_boot_ok` (else nothing arrives after a restart
+   until the PIN is typed), data ≤ 4 KB (plaintext kept ≤ 2800 bytes). Google Play
    services receives them, so they arrive even when the phone blocks this app's own internet. Key
    417e1ec6… (made in the console, its file was lost by the browser pane) is unused.
 
