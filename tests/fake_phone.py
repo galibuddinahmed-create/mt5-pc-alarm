@@ -1,6 +1,7 @@
 """Plays the phone's side of the Wi-Fi link on this PC, to test MT5 PC Alarm for Windows without a phone.
 
     python tests/fake_phone.py --key <base64 link key> [--host 127.0.0.1] [--udp] [--no-pong] [--seconds 300]
+                               [--push-token T]
 
 Then run a portable copy of the PC app next to a link.txt with the same key and
 "--direct-peer 127.0.0.1:47823" (or --udp to answer its Wi-Fi search). Prints what arrives, with times.
@@ -27,13 +28,15 @@ def say(text):
     print(f"{ts()}  {text}", flush=True)
 
 
-def serve(keys, sock, addr, pong):
+def serve(keys, sock, addr, pong, push_token):
     try:
         if not d.phone_accept(keys, sock):
             say(f"REJECTED {addr}: wrong proof")
             sock.close()
             return
         say(f"LINKED from {addr[0]}:{addr[1]}")
+        # Like the app: hello with its own Firebase address.
+        d.send_frame(sock, keys.seal(json.dumps({"v": 1, "type": "hello", "app": "fake phone", "push": push_token})))
         while True:
             text = keys.open(d.read_frame(sock))
             if text is None:
@@ -76,6 +79,7 @@ def main():
     ap.add_argument("--udp", action="store_true", help="also answer the PC's Wi-Fi search")
     ap.add_argument("--no-pong", action="store_true", help="never answer pings (the PC should give up after 50 s)")
     ap.add_argument("--seconds", type=float, default=300)
+    ap.add_argument("--push-token", default="", help="the Firebase address to tell the PC")
     args = ap.parse_args()
     keys = d.Keys(base64.b64decode(args.key))
     srv = socket.socket()
@@ -92,7 +96,7 @@ def main():
             sock, addr = srv.accept()
         except socket.timeout:
             continue
-        threading.Thread(target=serve, args=(keys, sock, addr, not args.no_pong), daemon=True).start()
+        threading.Thread(target=serve, args=(keys, sock, addr, not args.no_pong, args.push_token), daemon=True).start()
     say("fake phone done")
 
 

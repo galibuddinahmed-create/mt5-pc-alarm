@@ -55,6 +55,7 @@ object Watchdog {
         }
         Diary.stillAlive(context)
         LinkService.start(context)
+        Push.start(context)
         DirectLink.ensure(context)
         Relay.checkHealth(context)
         Relay.poll(context, minGapMs = 20_000L) {

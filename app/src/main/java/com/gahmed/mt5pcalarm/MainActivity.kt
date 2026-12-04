@@ -83,6 +83,7 @@ class MainActivity : Activity() {
         // Opening the app counts as "I've seen it".
         Ringer.stop(this)
         LinkService.start(this)
+        Push.start(this, now = true)
         if (Relay.state == Relay.State.WAITING) Relay.restart(this, "app opened")
         Relay.poll(this)
         Events.onChange = { render() }
@@ -125,6 +126,11 @@ class MainActivity : Activity() {
             report.checks.joinToString("\n") { it.line },
             "Wi-Fi link: " + (DirectLink.peer?.let { "linked to $it" } ?: "not linked") +
                 (if (DirectLink.localNetworkAllowed(this)) "" else " (not allowed)"),
+            "Firebase: " + when {
+                !Push.isConfigured -> "not in this build"
+                Prefs(this).pushSubscribed -> "subscribed" + (if (Push.token != null) ", address known" else "")
+                else -> "not subscribed yet"
+            },
             "Last connection error: ${Relay.lastError ?: "none"}",
             "--- log",
             Diary.text(this),

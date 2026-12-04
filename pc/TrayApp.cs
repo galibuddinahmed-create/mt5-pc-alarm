@@ -34,7 +34,10 @@ class Verdict
                 "from your GitHub Releases page and run it.", "not linked to your phone");
         }
         bool wifi = s.WifiPeer != null;
-        if (!wifi && s.RelayOk == false && now - s.RelayFailingSince > TimeSpan.FromMinutes(1))
+        // Firebase working is enough on its own: it's the backup the phone relies on most.
+        bool pushWorks = s.PushConfigured && s.PushOk != false;
+        bool pushDown = !s.PushConfigured || s.PushOk == false && now - s.PushFailingSince > TimeSpan.FromMinutes(1);
+        if (!wifi && pushDown && s.RelayOk == false && now - s.RelayFailingSince > TimeSpan.FromMinutes(1))
         {
             return Make(Bad, "Can't reach your phone",
                 "The relay that passes alerts to your phone can't be reached (" + (s.RelayError ?? "no answer") + "). Check this " +
@@ -51,7 +54,7 @@ class Verdict
                 "picked up within a minute.", "no MT5 open");
         }
         if (s.WindowProblem != null) return Make(Warn, "Alerts are slower than usual", s.WindowProblem, "alerts slower than usual");
-        if (!wifi && s.RelayOk == false) return Make(Warn, "Reconnecting…", "Trying to reach the relay again (" + s.RelayError + ").", "reconnecting");
+        if (!wifi && !pushWorks && s.RelayOk == false) return Make(Warn, "Reconnecting…", "Trying to reach the relay again (" + s.RelayError + ").", "reconnecting");
         if (!wifi && s.Waiting > 0)
         {
             return Make(Warn, s.Waiting + " alert message(s) waiting to be sent", "They go out as soon as the relay answers.",
@@ -405,6 +408,12 @@ class StatusForm : Form
         var parts = new List<string>();
         parts.Add("Phone link: " + (linked && Bridge.LinkSource != null ? Bridge.LinkSource : linked ? "yes" : "missing"));
         if (linked) parts.Add(s.WifiPeer != null ? "Wi-Fi link to phone: connected (" + s.WifiPeer + ")" : "Wi-Fi link to phone: not connected");
+        if (linked)
+        {
+            parts.Add(!s.PushConfigured ? "Firebase backup: not set up" :
+                s.PushOk == false ? "Firebase backup: not reachable (" + s.PushError + ")" :
+                "Firebase backup: ready" + (s.PushDirect ? "" : " (phone's address not known yet)"));
+        }
         if (s.RelayOk == true) parts.Add("relay reachable (checked " + s.RelayCheckedAt.ToLocalTime().ToString("HH:mm") + ")");
         else if (s.RelayOk == false) parts.Add("relay not reachable");
         if (s.LastCheckIn != DateTime.MinValue) parts.Add("last check-in to your phone " + s.LastCheckIn.ToLocalTime().ToString("HH:mm"));
@@ -426,6 +435,9 @@ class StatusForm : Form
         s.RelayOk = true;
         s.RelayCheckedAt = DateTime.UtcNow;
         s.WifiPeer = "192.168.1.23";
+        s.PushConfigured = true;
+        s.PushDirect = true;
+        s.PushOk = true;
         s.LastCheckIn = DateTime.UtcNow.AddMinutes(-4);
         s.SentToday = 7;
         s.Recent.Add(new Bridge.SentRecord { Time = DateTime.UtcNow.AddMinutes(-1), Terminal = "Fusion Markets", Text = "SMA engulf: M5 CHFJPY SELL | engulfing after SMA20 touch, below PP", How = "details, no ring" });

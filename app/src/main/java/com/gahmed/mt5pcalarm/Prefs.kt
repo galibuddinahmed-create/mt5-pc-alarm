@@ -120,6 +120,10 @@ class Prefs(context: Context) {
         set(value) {
             sp.edit().putString(K_SEEN_MIDS, value).commit()
         }
+    /** Subscribed to this phone's Firebase topic (the backup route). */
+    var pushSubscribed: Boolean
+        get() = sp.getBoolean(K_PUSH_SUBSCRIBED, false)
+        set(value) = sp.edit().putBoolean(K_PUSH_SUBSCRIBED, value).apply()
     /** Connection checks in a row that found the app not connected. */
     var missedChecks: Int
         get() = sp.getInt(K_MISSED_CHECKS, 0)
@@ -154,6 +158,7 @@ class Prefs(context: Context) {
         private const val K_LAST_MESSAGE_TIME = "last_message_time"
         private const val K_SEEN_IDS = "seen_ids"
         private const val K_SEEN_MIDS = "seen_mids"
+        private const val K_PUSH_SUBSCRIBED = "push_subscribed"
         private const val K_MISSED_CHECKS = "missed_checks"
         private const val K_HISTORY = "history"
     }

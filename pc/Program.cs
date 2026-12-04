@@ -70,6 +70,7 @@ static class Program
         if (Has(args, "--test"))
         {
             if (!Bridge.LoadLink()) return 2;
+            Bridge.InitPush();
             // Only with --direct-peer: a second link from here would take the phone's from the running app.
             if (DirectLink.FixedPeer != null) Bridge.StartWifiOnly(5000);
             return Bridge.SendTest() == null ? 0 : 1;

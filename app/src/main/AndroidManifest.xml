@@ -61,6 +61,16 @@
                 android:value="Keeps a connection to the user's own PC open so MetaTrader 5 alerts from the PC ring an alarm on the phone straight away" />
         </service>
 
+        <!-- The Firebase backup route. directBootAware: it can ring before the first unlock too. -->
+        <service
+            android:name=".PushService"
+            android:directBootAware="true"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
+
         <receiver
             android:name=".StopAlarmReceiver"
             android:directBootAware="true"

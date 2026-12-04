@@ -7,4 +7,6 @@ static class BakedLink
     public const string Topic = "";
     public const string Key = "";
     public const string Version = "local build";
+    // The Firebase sender key (base64 of the service account JSON, the FCM_SERVICE_ACCOUNT secret).
+    public const string FcmKey = "";
 }

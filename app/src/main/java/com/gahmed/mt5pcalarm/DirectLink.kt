@@ -48,6 +48,10 @@ object DirectLink {
     @Volatile
     private var current: Socket? = null
 
+    /** Where frames to the linked PC go. */
+    @Volatile
+    private var out: DataOutputStream? = null
+
     @Volatile
     private var lastFrame = 0L
 
@@ -165,6 +169,9 @@ object DirectLink {
             Diary.add(app, "Wi-Fi link to the PC is up ($peer)")
             updateMulticastLock(app, wanted = false)
             Events.changed()
+            out = output
+            // Tells the PC this phone's Firebase address, for the backup route.
+            writeFrame(output, crypto.seal(hello()))
 
             while (current === socket) {
                 val length = input.readInt()
@@ -173,13 +180,7 @@ object DirectLink {
                 lastFrame = SystemClock.elapsedRealtime()
                 val json = crypto.open(String(frame, Charsets.US_ASCII)) ?: continue
                 if (JSONObject(json).optString("type") == "ping") {
-                    val pong = crypto.seal("""{"v":1,"type":"pong","t":${System.currentTimeMillis()}}""")
-                        .toByteArray(Charsets.US_ASCII)
-                    synchronized(output) {
-                        output.writeInt(pong.size)
-                        output.write(pong)
-                        output.flush()
-                    }
+                    writeFrame(output, crypto.seal("""{"v":1,"type":"pong","t":${System.currentTimeMillis()}}"""))
                     continue
                 }
                 Delivery.deliver(app, Payload.parse(json), System.currentTimeMillis(), "Wi-Fi")
@@ -191,6 +192,7 @@ object DirectLink {
             if (current === socket) {
                 current = null
                 peer = null
+                out = null
                 Diary.add(app, "Wi-Fi link to the PC is down")
                 updateMulticastLock(app, wanted = true)
                 Events.changed()
@@ -216,6 +218,35 @@ object DirectLink {
             } catch (e: Exception) {
                 if (u.isClosed) break
             }
+        }
+    }
+
+    /** Tells the linked PC this phone's Firebase address again (it changed). Any thread. */
+    fun sayHello() {
+        val o = out ?: return
+        val crypto = Link.crypto ?: return
+        thread(isDaemon = true, name = "wifi-hello") {
+            try {
+                writeFrame(o, crypto.seal(hello()))
+            } catch (e: Exception) {
+                // The link is going; the next one says hello again.
+            }
+        }
+    }
+
+    private fun hello(): String = JSONObject()
+        .put("v", 1)
+        .put("type", "hello")
+        .put("app", BuildConfig.VERSION_NAME)
+        .put("push", Push.token.orEmpty())
+        .toString()
+
+    private fun writeFrame(o: DataOutputStream, sealed: String) {
+        val bytes = sealed.toByteArray(Charsets.US_ASCII)
+        synchronized(o) {
+            o.writeInt(bytes.size)
+            o.write(bytes)
+            o.flush()
         }
     }
 

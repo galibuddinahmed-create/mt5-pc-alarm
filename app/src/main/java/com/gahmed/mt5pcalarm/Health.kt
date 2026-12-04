@@ -57,6 +57,8 @@ object Health {
         val dataSaverRestricted: Boolean = false,
         /** Android 17+: whether the user let the app talk to devices on the Wi-Fi (the PC). */
         val wifiAllowed: Boolean = true,
+        /** The Firebase backup: subscribed or not; null = this build has none. */
+        val pushReady: Boolean? = null,
     )
 
     fun report(context: Context): Report = evaluate(gather(context))
@@ -153,7 +155,17 @@ object Health {
             else -> Check(Level.OK, "Alarm ready – alarm volume ${f.alarmVolume} of ${f.alarmVolumeMax}")
         }
 
+        val push = when (f.pushReady) {
+            null -> null
+            true -> Check(Level.OK, "Backup through Google (Firebase) ready")
+            false -> Check(
+                Level.WARN, "Backup through Google (Firebase) not set up yet",
+                "It sets itself up when the phone has internet and Google Play services. Opening the app tries again.",
+            )
+        }
+
         val extras = listOfNotNull(
+            push,
             if (f.popupAllowed) null else Check(
                 Level.WARN, "The “Stop alarm” pop-up is blocked",
                 "Allow MT5 PC Alarm's notifications (Phone setup guide, step 1). The alarm still rings; open the " +
@@ -277,6 +289,7 @@ object Health {
             dataSaverRestricted = context.systemService<ConnectivityManager>().restrictBackgroundStatus ==
                 ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED,
             wifiAllowed = DirectLink.localNetworkAllowed(context),
+            pushReady = if (Push.isConfigured) prefs.pushSubscribed else null,
         )
     }
 

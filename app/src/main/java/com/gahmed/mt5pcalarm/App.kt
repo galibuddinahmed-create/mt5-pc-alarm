@@ -12,6 +12,7 @@ class App : Application() {
         Diary.noteLastExit(this)
         Watchdog.schedule(this)
         LinkService.start(this)
+        Push.start(this)
     }
 }
 

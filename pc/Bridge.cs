@@ -33,6 +33,7 @@ using System.Net;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using Microsoft.Win32;
 
@@ -65,6 +66,8 @@ static class Bridge
     static string dir, logFile, stateFile, linkFile;
     static string topic;
     static byte[] encKey, macKey, authKey;
+    // The phone's Firebase topic, from the secret (the phone works out the same name).
+    static string pushTopic;
     // Set when Windows wakes from sleep: check in straight away.
     static volatile bool resumed;
     // The terminals being watched, for the goodbye message (sent from Windows' event thread).
@@ -101,7 +104,8 @@ static class Bridge
     public static void Start()
     {
         stopping = false;
-        DirectLink.Start(authKey, Seal);
+        InitPush();
+        DirectLink.Start(authKey, Seal, Open, OnPhoneMessage);
         worker = new Thread(RunSafely);
         worker.IsBackground = true;
         worker.Name = "bridge";
@@ -111,9 +115,33 @@ static class Bridge
     /// <summary>For --test with --direct-peer: links over the Wi-Fi (waiting up to waitMs) without watching MT5.</summary>
     public static void StartWifiOnly(int waitMs)
     {
-        DirectLink.Start(authKey, Seal);
+        DirectLink.Start(authKey, Seal, Open, OnPhoneMessage);
         var waited = Stopwatch.StartNew();
         while (!DirectLink.IsLinked && waited.ElapsedMilliseconds < waitMs) Thread.Sleep(50);
+    }
+
+    /// <summary>The Firebase key built into the app; otherwise (a local build) fcm.json in the app's folder.</summary>
+    public static void InitPush()
+    {
+        if (Fcm.Configured || pushTopic == null) return;
+        if (BakedLink.FcmKey.Length > 0)
+        {
+            Fcm.Init(Encoding.UTF8.GetString(Convert.FromBase64String(BakedLink.FcmKey)), "built in", pushTopic, dir);
+            return;
+        }
+        string file = Path.Combine(dir, "fcm.json");
+        if (File.Exists(file)) Fcm.Init(File.ReadAllText(file), "fcm.json", pushTopic, dir);
+        else Log("No Firebase key built in and no fcm.json: the backup is the relay only.");
+    }
+
+    /// <summary>What the phone says over the Wi-Fi: its hello carries its own Firebase address.</summary>
+    static void OnPhoneMessage(string json)
+    {
+        if (!Regex.IsMatch(json, @"""type""\s*:\s*""hello""")) return;
+        Match app = Regex.Match(json, @"""app""\s*:\s*""([^""]+)""");
+        if (app.Success) Log("Phone app " + app.Groups[1].Value + " linked over the Wi-Fi.");
+        Match token = Regex.Match(json, @"""push""\s*:\s*""([^""]+)""");
+        if (token.Success && Fcm.Configured) Fcm.SetDeviceToken(token.Groups[1].Value);
     }
 
     /// <summary>
@@ -177,6 +205,13 @@ static class Bridge
         public DateTime Today;
         public string WindowProblem;
         public string Problem;
+        public bool PushConfigured;
+        /// <summary>Firebase sends to the phone's own address (learnt over the Wi-Fi), not just its topic.</summary>
+        public bool PushDirect;
+        /// <summary>null = not checked yet.</summary>
+        public bool? PushOk;
+        public DateTime PushFailingSince;
+        public string PushError;
         /// <summary>The phone's address while linked over the Wi-Fi, otherwise null.</summary>
         public string WifiPeer;
         public string WifiProblem;
@@ -199,6 +234,8 @@ static class Bridge
         lock (statusLock) c = status.Copy();
         c.WifiPeer = DirectLink.IsLinked ? DirectLink.Peer : null;
         c.WifiProblem = DirectLink.Problem;
+        c.PushConfigured = Fcm.Configured;
+        c.PushDirect = Fcm.KnowsPhone;
         return c;
     }
 
@@ -241,6 +278,41 @@ static class Bridge
             s.RelayOk = ok;
             s.RelayCheckedAt = now;
             s.RelayError = ok ? null : error;
+        });
+    }
+
+    static void RecordPush(bool ok, string error)
+    {
+        SetStatus(s =>
+        {
+            if (!ok && s.PushOk != false) s.PushFailingSince = DateTime.UtcNow;
+            s.PushOk = ok;
+            s.PushError = ok ? null : error;
+        });
+    }
+
+    static int pushCheckRunning;
+
+    static void CheckPushInBackground()
+    {
+        if (Interlocked.CompareExchange(ref pushCheckRunning, 1, 0) != 0) return;
+        ThreadPool.QueueUserWorkItem(_ =>
+        {
+            try
+            {
+                string error;
+                int status;
+                bool ok = Fcm.Send(Seal("{\"v\":1,\"type\":\"check\"}"), false, 15000, true, out error, out status);
+                RecordPush(ok, error);
+            }
+            catch (Exception e)
+            {
+                RecordPush(false, e.GetType().Name);
+            }
+            finally
+            {
+                Interlocked.Exchange(ref pushCheckRunning, 0);
+            }
         });
     }
 
@@ -287,27 +359,95 @@ static class Bridge
         public int Count;
         public string Summary;
         public List<AlertItem> Items = new List<AlertItem>();
-        /// <summary>Already delivered over the Wi-Fi; the relay copy is the backup.</summary>
-        public bool ByWifi;
+        /// <summary>Reached the phone one way already; any other copy is a backup.</summary>
+        public bool Delivered;
     }
 
-    /// <summary>Sends over the Wi-Fi straight away if the phone is linked, then queues it for the relay too.</summary>
-    static void Queue(List<Outgoing> queue, Outgoing o)
+    delegate bool Sender(Outgoing o, out string error, out int status);
+
+    /// <summary>A backup route (Firebase, the relay) with its own queue, so one that fails doesn't hold up the other.</summary>
+    class Route
     {
-        if (DirectLink.Send(Seal(o.Json)))
+        public string Name;
+        public Sender Send;
+        public Action<bool, string> Report;
+        public List<Outgoing> Queue = new List<Outgoing>();
+        public int Failures;
+        public DateTime NextSend;
+        public DateTime LastContact;
+    }
+
+    /// <summary>Sends over the Wi-Fi straight away if the phone is linked, then queues it on every backup route.</summary>
+    static void Queue(List<Route> routes, Outgoing o)
+    {
+        if (DirectLink.Send(Seal(o.Json))) Delivered(o, "Wi-Fi");
+        foreach (Route r in routes) r.Queue.Add(o);
+    }
+
+    static void Delivered(Outgoing o, string how)
+    {
+        if (o.Delivered)
         {
-            o.ByWifi = true;
-            if (o.Kind == "alerts")
-            {
-                Log("Sent " + o.Count + " alert(s) over Wi-Fi: " + o.Summary);
-                RecordSent(o.Items);
-            }
-            else
-            {
-                SetStatus(s => s.LastCheckIn = DateTime.UtcNow);
-            }
+            if (o.Kind == "alerts") Log("Backup copy sent by " + how + ".");
+            return;
         }
-        queue.Add(o);
+        o.Delivered = true;
+        if (o.Kind == "alerts")
+        {
+            Log("Sent " + o.Count + " alert(s) by " + how + ": " + o.Summary);
+            RecordSent(o.Items);
+        }
+        else
+        {
+            SetStatus(s => s.LastCheckIn = DateTime.UtcNow);
+        }
+    }
+
+    static bool SendPush(Outgoing o, out string error, out int status)
+    {
+        return Fcm.Send(Seal(o.Json), o.Kind == "alerts", 15000, false, out error, out status);
+    }
+
+    static bool SendRelay(Outgoing o, out string error, out int status)
+    {
+        return Post(Seal(o.Json), out error, out status);
+    }
+
+    /// <summary>Sends what's waiting on one route, backing off while it fails.</summary>
+    static void Pump(Route r)
+    {
+        while (r.Queue.Count > 0 && DateTime.UtcNow >= r.NextSend)
+        {
+            var next = r.Queue[0];
+            string error;
+            int httpStatus;
+            if (r.Send(next, out error, out httpStatus))
+            {
+                r.Queue.RemoveAt(0);
+                if (r.Failures > 0) Log("Reached " + r.Name + " again.");
+                r.Failures = 0;
+                r.LastContact = DateTime.UtcNow;
+                r.Report(true, null);
+                Delivered(next, r.Name);
+                continue;
+            }
+            if (httpStatus >= 400 && httpStatus < 500 && httpStatus != 429 && httpStatus != 408 && httpStatus != 401 && httpStatus != 403)
+            {
+                // This one will never be taken (e.g. too big); don't let it block the rest.
+                r.Queue.RemoveAt(0);
+                Log(r.Name + " refused a message (" + error + "); skipped it.");
+                continue;
+            }
+            r.Failures++;
+            r.Report(false, error);
+            if (r.Failures == 1 || r.Failures % 30 == 0)
+            {
+                Log("Can't reach " + r.Name + " (" + error + "); " + r.Queue.Count + " message(s) waiting. Retrying.");
+            }
+            int waitSeconds = httpStatus == 429 ? 60 : r.Failures == 1 ? 5 : r.Failures == 2 ? 10 : r.Failures == 3 ? 30 : 60;
+            r.NextSend = DateTime.UtcNow.AddSeconds(waitSeconds);
+            break;
+        }
     }
 
     static bool watchingPower;
@@ -319,17 +459,23 @@ static class Bridge
         var watchers = new Dictionary<string, Watcher>(StringComparer.OrdinalIgnoreCase);
         var pending = new List<AlertItem>();
         DateTime firstPending = DateTime.MinValue;
-        var queue = new List<Outgoing>();
+        var routes = new List<Route>();
+        Route push = null;
+        if (Fcm.Configured)
+        {
+            push = new Route { Name = "Firebase", Send = SendPush, Report = RecordPush };
+            routes.Add(push);
+        }
+        var relay = new Route { Name = "the relay", Send = SendRelay, Report = RecordRelay };
+        routes.Add(relay);
         DateTime nextRescan = DateTime.MinValue;
         DateTime nextHeartbeat = DateTime.MinValue;
-        DateTime nextSend = DateTime.MinValue;
         bool started = true;
-        int failures = 0;
         string lastOpen = null;
         bool urgent = false;
         long tick = 0;
-        DateTime lastRelayContact = DateTime.MinValue;
         DateTime nextHealthCheck = DateTime.MinValue;
+        DateTime nextPushCheck = DateTime.MinValue;
         if (!watchingPower)
         {
             watchingPower = true;
@@ -356,10 +502,16 @@ static class Bridge
             }
 
             // Nothing sent for a minute: check the relay is still reachable, for the status icon.
-            if (now - lastRelayContact > TimeSpan.FromMinutes(1) && now >= nextHealthCheck)
+            if (now - relay.LastContact > TimeSpan.FromMinutes(1) && now >= nextHealthCheck)
             {
                 nextHealthCheck = now.AddMinutes(1);
                 CheckRelayInBackground();
+            }
+            // Same for Firebase, every 5 minutes (a dry run: Firebase checks the message and sends nothing).
+            if (push != null && now - push.LastContact > TimeSpan.FromMinutes(5) && now >= nextPushCheck)
+            {
+                nextPushCheck = now.AddMinutes(5);
+                CheckPushInBackground();
             }
             // Just linked over the Wi-Fi: tell the phone straight away which MT5s are open (over the Wi-Fi only).
             if (DirectLink.TakeJustLinked()) DirectLink.Send(Seal(Heartbeat(watchers.Values, false, "on").Json));
@@ -369,8 +521,11 @@ static class Bridge
                 DirectLink.SearchNow();
                 Log("Windows woke up.");
                 nextHeartbeat = now;
-                nextSend = now;
-                failures = 0;
+                foreach (Route r in routes)
+                {
+                    r.NextSend = now;
+                    r.Failures = 0;
+                }
             }
 
             // Instant: MT5's Alert windows.
@@ -416,7 +571,7 @@ static class Bridge
                 if (firstPending == DateTime.MinValue) firstPending = now;
                 if ((now - firstPending).TotalMilliseconds >= (urgent ? InstantBatchMs : BatchWaitMs))
                 {
-                    foreach (Outgoing o in AlertMessages(pending)) Queue(queue, o);
+                    foreach (Outgoing o in AlertMessages(pending)) Queue(routes, o);
                     pending.Clear();
                     firstPending = DateTime.MinValue;
                     urgent = false;
@@ -425,60 +580,18 @@ static class Bridge
 
             if (now >= nextHeartbeat)
             {
-                queue.RemoveAll(o => o.Kind == "heartbeat"); // only the newest check-in matters
-                Queue(queue, Heartbeat(watchers.Values, started, "on"));
+                foreach (Route r in routes) r.Queue.RemoveAll(o => o.Kind == "heartbeat"); // only the newest check-in matters
+                Queue(routes, Heartbeat(watchers.Values, started, "on"));
                 started = false;
                 nextHeartbeat = now + HeartbeatEvery;
             }
 
-            int dropped = queue.RemoveAll(o => now - o.Created > DropAfter);
+            int dropped = 0;
+            foreach (Route r in routes) dropped += r.Queue.RemoveAll(o => now - o.Created > DropAfter);
             if (dropped > 0) Log("Dropped " + dropped + " message(s) that couldn't be sent for 12 hours.");
 
-            while (queue.Count > 0 && DateTime.UtcNow >= nextSend)
-            {
-                var next = queue[0];
-                string error;
-                int httpStatus;
-                if (Post(Seal(next.Json), out error, out httpStatus))
-                {
-                    queue.RemoveAt(0);
-                    if (failures > 0) Log("Relay reachable again.");
-                    failures = 0;
-                    lastRelayContact = DateTime.UtcNow;
-                    RecordRelay(true, null);
-                    if (next.ByWifi)
-                    {
-                        if (next.Kind == "alerts") Log("Backup copy sent by the relay.");
-                    }
-                    else if (next.Kind == "alerts")
-                    {
-                        Log("Sent " + next.Count + " alert(s): " + next.Summary);
-                        RecordSent(next.Items);
-                    }
-                    else
-                    {
-                        SetStatus(s => s.LastCheckIn = DateTime.UtcNow);
-                    }
-                    continue;
-                }
-                if (httpStatus >= 400 && httpStatus < 500 && httpStatus != 429 && httpStatus != 408)
-                {
-                    // The relay will never take this one (e.g. too big); don't let it block the rest.
-                    queue.RemoveAt(0);
-                    Log("Relay refused a message (" + error + "); skipped it.");
-                    continue;
-                }
-                failures++;
-                RecordRelay(false, error);
-                if (failures == 1 || failures % 30 == 0)
-                {
-                    Log("Can't reach the relay (" + error + "); " + queue.Count + " message(s) waiting. Retrying.");
-                }
-                int waitSeconds = httpStatus == 429 ? 60 : failures == 1 ? 5 : failures == 2 ? 10 : failures == 3 ? 30 : 60;
-                nextSend = DateTime.UtcNow.AddSeconds(waitSeconds);
-                break;
-            }
-            int waiting = queue.Count(o => o.Kind == "alerts" && !o.ByWifi);
+            foreach (Route r in routes) Pump(r);
+            int waiting = routes.SelectMany(r => r.Queue).Where(o => o.Kind == "alerts" && !o.Delivered).Distinct().Count();
             SetStatus(s => s.Waiting = waiting);
 
             Thread.Sleep(PollMs);
@@ -716,10 +829,47 @@ static class Bridge
         {
             Outgoing goodbye = Heartbeat(watcherSnapshot, false, state);
             bool wifi = DirectLink.Send(Seal(goodbye.Json));
-            string error;
-            int status;
-            bool ok = Post(Seal(goodbye.Json), out error, out status, 3000);
-            Log(ok || wifi ? "Told the phone: " + state + (wifi ? " (Wi-Fi)." : ".") : "Couldn't tell the phone about " + state + ": " + error);
+            bool pushed = false, relayed = false;
+            string relayError = null;
+            var done = new CountdownEvent(2);
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try
+                {
+                    string e;
+                    int st;
+                    pushed = Fcm.Configured && Fcm.Send(Seal(goodbye.Json), false, 3000, false, out e, out st);
+                }
+                catch (Exception)
+                {
+                }
+                finally
+                {
+                    done.Signal();
+                }
+            });
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try
+                {
+                    int st;
+                    relayed = Post(Seal(goodbye.Json), out relayError, out st, 3000);
+                }
+                catch (Exception)
+                {
+                }
+                finally
+                {
+                    done.Signal();
+                }
+            });
+            done.Wait(3500);
+            var ways = new List<string>();
+            if (wifi) ways.Add("Wi-Fi");
+            if (pushed) ways.Add("Firebase");
+            if (relayed) ways.Add("relay");
+            Log(ways.Count > 0 ? "Told the phone: " + state + " (" + string.Join(", ", ways) + ")." :
+                "Couldn't tell the phone about " + state + ": " + relayError);
         }
         catch (Exception e)
         {
@@ -819,14 +969,25 @@ static class Bridge
         string json = "{\"v\":1,\"type\":\"alerts\",\"sent\":" + Ms(DateTime.UtcNow) + ",\"mid\":" + Str(NewMid()) +
             ",\"alerts\":[" + AlertJson(test, MaxTextLength) + "]}";
         bool wifi = DirectLink.Send(Seal(json));
-        string error;
+        string pushError = null, error;
         int httpStatus;
+        bool pushed = false;
+        if (Fcm.Configured)
+        {
+            pushed = Fcm.Send(Seal(json), true, 15000, false, out pushError, out httpStatus);
+            RecordPush(pushed, pushError);
+        }
         bool ok = Post(Seal(json), out error, out httpStatus);
-        Log("Test alarm " + (wifi && ok ? "sent over Wi-Fi and by the relay." : wifi ? "sent over Wi-Fi (relay: " + error + ")." :
-            ok ? "sent by the relay." : "NOT sent: " + error));
         RecordRelay(ok, error);
-        if (ok || wifi) RecordSent(new[] { test });
-        return ok || wifi ? null : error;
+        var ways = new List<string>();
+        if (wifi) ways.Add("Wi-Fi");
+        if (pushed) ways.Add("Firebase");
+        if (ok) ways.Add("relay");
+        Log(ways.Count > 0 ? "Test alarm sent by " + string.Join(", ", ways) + "." +
+            (pushError != null ? " Firebase failed: " + pushError : "") + (ok ? "" : " Relay failed: " + error) :
+            "Test alarm NOT sent: " + (pushError ?? "") + " " + error);
+        if (ways.Count > 0) RecordSent(new[] { test });
+        return ways.Count > 0 ? null : error;
     }
 
     static bool Post(string body, out string error, out int status)
@@ -886,6 +1047,8 @@ static class Bridge
             encKey = h.ComputeHash(Encoding.ASCII.GetBytes("mt5pcalarm-enc"));
             macKey = h.ComputeHash(Encoding.ASCII.GetBytes("mt5pcalarm-mac"));
             authKey = h.ComputeHash(Encoding.ASCII.GetBytes("mt5pcalarm-auth"));
+            byte[] push = h.ComputeHash(Encoding.ASCII.GetBytes("mt5pcalarm-push"));
+            pushTopic = "mt5pca-" + BitConverter.ToString(push, 0, 16).Replace("-", "").ToLowerInvariant();
         }
     }
 
@@ -911,6 +1074,47 @@ static class Bridge
         using (var h = new HMACSHA256(macKey)) mac = h.ComputeHash(body, 0, 16 + cipher.Length);
         Buffer.BlockCopy(mac, 0, body, 16 + cipher.Length, 32);
         return "m1." + Convert.ToBase64String(body);
+    }
+
+    /// <summary>The JSON inside a sealed message from the phone, or null if it isn't genuine.</summary>
+    static string Open(string sealedText)
+    {
+        if (sealedText == null || !sealedText.StartsWith("m1.")) return null;
+        byte[] raw;
+        try
+        {
+            raw = Convert.FromBase64String(sealedText.Substring(3).Trim());
+        }
+        catch (FormatException)
+        {
+            return null;
+        }
+        if (raw.Length < 16 + 16 + 32) return null;
+        int macStart = raw.Length - 32;
+        byte[] mac;
+        using (var h = new HMACSHA256(macKey)) mac = h.ComputeHash(raw, 0, macStart);
+        int diff = 0;
+        for (int i = 0; i < 32; i++) diff |= mac[i] ^ raw[macStart + i];
+        if (diff != 0) return null;
+        try
+        {
+            using (Aes aes = Aes.Create())
+            {
+                aes.KeySize = 256;
+                aes.Mode = CipherMode.CBC;
+                aes.Padding = PaddingMode.PKCS7;
+                aes.Key = encKey;
+                byte[] iv = new byte[16];
+                Buffer.BlockCopy(raw, 0, iv, 0, 16);
+                aes.IV = iv;
+                using (ICryptoTransform decryptor = aes.CreateDecryptor())
+                    return Encoding.UTF8.GetString(decryptor.TransformFinalBlock(raw, 16, macStart - 16));
+            }
+        }
+        catch (CryptographicException)
+        {
+            return null;
+        }
     }
 
     public static int WriteVector(string path)
@@ -950,6 +1154,10 @@ static class Bridge
             Tuple.Create(DirectLink.ProofWith(authKey, "phone", n2, n1), "e9b9c867fe273d9d5f5ba27bbe803f4efec719ede4f17602bb65784c06d710d7"),
         };
         int failed = 0;
+        if (pushTopic != "mt5pca-702e173d60c167803b2d9a628ce619a3") failed++;
+        string sample = "{\"v\":1,\"type\":\"pong\",\"note\":\"✓ ünïcode\"}";
+        if (Open(Seal(sample)) != sample) failed++;
+        // Sealed by the phone's LinkCrypto would be the same format; the LinkTest vector checks the other way.
         foreach (var e in expected)
         {
             string got = BitConverter.ToString(e.Item1).Replace("-", "").ToLowerInvariant();

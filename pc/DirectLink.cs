@@ -18,6 +18,7 @@ using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 
 static class DirectLink
@@ -33,7 +34,8 @@ static class DirectLink
     const int SearchEveryMs = 15000;
 
     static byte[] authKey;
-    static Func<string, string> seal;
+    static Func<string, string> seal, open;
+    static Action<string> onMessage;
     static Thread worker;
     static volatile bool stopping;
     static readonly AutoResetEvent wake = new AutoResetEvent(false);
@@ -69,11 +71,14 @@ static class DirectLink
         return Interlocked.Exchange(ref justLinked, 0) == 1;
     }
 
-    public static void Start(byte[] key, Func<string, string> sealer)
+    /// <summary>received: what the phone says (opened JSON), apart from its answers to pings.</summary>
+    public static void Start(byte[] key, Func<string, string> sealer, Func<string, string> opener, Action<string> received)
     {
         if (worker != null) return;
         authKey = key;
         seal = sealer;
+        open = opener;
+        onMessage = received;
         stopping = false;
         try
         {
@@ -320,7 +325,7 @@ static class DirectLink
         }
     }
 
-    /// <summary>Anything from the phone (its answers to pings) shows it's still there.</summary>
+    /// <summary>Anything from the phone (its answers to pings, its hello) shows it's still there.</summary>
     static void ReadLoop(TcpClient c, NetworkStream s)
     {
         string why = "the phone closed it";
@@ -335,8 +340,20 @@ static class DirectLink
                     why = "garbled data";
                     break;
                 }
-                ReadExact(s, length);
+                byte[] frame = ReadExact(s, length);
                 Interlocked.Exchange(ref lastHeard, clock.ElapsedMilliseconds);
+                string json = open(Encoding.ASCII.GetString(frame));
+                if (json != null && !Regex.IsMatch(json, @"""type""\s*:\s*""pong""") && onMessage != null)
+                {
+                    try
+                    {
+                        onMessage(json);
+                    }
+                    catch (Exception e)
+                    {
+                        Bridge.Log("Couldn't handle the phone's message: " + e.Message);
+                    }
+                }
             }
         }
         catch (Exception)

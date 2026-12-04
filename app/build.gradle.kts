@@ -11,6 +11,9 @@ val linkTopic: String = System.getenv("LINK_TOPIC")?.trim().orEmpty()
 // Only the emulator test overrides the relay (with its fake one).
 val linkRelay: String = System.getenv("LINK_RELAY")?.trim().orEmpty().ifEmpty { "https://ntfy.sh/" }
 val linkKey: String = System.getenv("LINK_KEY")?.trim().orEmpty()
+// The Firebase backup route: this app's settings in the owner's Firebase project "mt5-pc-alarm" (GitHub
+// secrets FCM_*). Without them the app works without that backup.
+fun env(name: String): String = System.getenv(name)?.trim().orEmpty()
 
 android {
     namespace = "com.gahmed.mt5pcalarm"
@@ -25,6 +28,10 @@ android {
         buildConfigField("String", "LINK_TOPIC", "\"$linkTopic\"")
         buildConfigField("String", "LINK_RELAY", "\"$linkRelay\"")
         buildConfigField("String", "LINK_KEY", "\"$linkKey\"")
+        buildConfigField("String", "FCM_PROJECT_ID", "\"${env("FCM_PROJECT_ID")}\"")
+        buildConfigField("String", "FCM_APP_ID", "\"${env("FCM_APP_ID")}\"")
+        buildConfigField("String", "FCM_API_KEY", "\"${env("FCM_API_KEY")}\"")
+        buildConfigField("String", "FCM_SENDER_ID", "\"${env("FCM_SENDER_ID")}\"")
     }
 
     buildFeatures {
@@ -62,6 +69,10 @@ android {
 }
 
 dependencies {
+    // Firebase Cloud Messaging, the backup route (and its delivery before the first unlock after a restart).
+    implementation(platform("com.google.firebase:firebase-bom:35.2.0"))
+    implementation("com.google.firebase:firebase-messaging")
+    implementation("com.google.firebase:firebase-messaging-directboot")
     testImplementation("junit:junit:4.13.2")
     // The real org.json for unit tests (Android's own copy only exists on a phone).
     testImplementation("org.json:json:20250517")

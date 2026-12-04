@@ -57,6 +57,10 @@ jobs:
           SIGNING_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           LINK_TOPIC: ${{ secrets.LINK_TOPIC }}
           LINK_KEY: ${{ secrets.LINK_KEY }}
+          FCM_PROJECT_ID: ${{ secrets.FCM_PROJECT_ID }}
+          FCM_APP_ID: ${{ secrets.FCM_APP_ID }}
+          FCM_API_KEY: ${{ secrets.FCM_API_KEY }}
+          FCM_SENDER_ID: ${{ secrets.FCM_SENDER_ID }}
         run: gradle --no-daemon --stacktrace test assembleRelease
 
       - name: Stop if the signing key or PC link is missing
@@ -111,14 +115,18 @@ jobs:
         env:
           LINK_TOPIC: ${{ secrets.LINK_TOPIC }}
           LINK_KEY: ${{ secrets.LINK_KEY }}
+          FCM_SERVICE_ACCOUNT: ${{ secrets.FCM_SERVICE_ACCOUNT }}
           APP_VERSION: 1.0.${{ github.run_number }}
         run: |
           $ErrorActionPreference = 'Stop'
           if (-not $env:LINK_TOPIC -or -not $env:LINK_KEY) { throw 'The LINK_TOPIC and LINK_KEY secrets are missing.' }
+          if (-not $env:FCM_SERVICE_ACCOUNT) { throw 'The FCM_SERVICE_ACCOUNT secret (Firebase sender key) is missing.' }
+          $fcm = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($env:FCM_SERVICE_ACCOUNT))
           $code = "static class BakedLink`r`n{`r`n" +
             "    public const string Topic = `"$($env:LINK_TOPIC.Trim())`";`r`n" +
             "    public const string Key = `"$($env:LINK_KEY.Trim())`";`r`n" +
-            "    public const string Version = `"$env:APP_VERSION`";`r`n}`r`n"
+            "    public const string Version = `"$env:APP_VERSION`";`r`n" +
+            "    public const string FcmKey = `"$fcm`";`r`n}`r`n"
           [IO.File]::WriteAllText("$PWD\pc\BakedLink.cs", $code, [Text.Encoding]::ASCII)
           & .\pc\build.ps1 -Out "$PWD\out\MT5-PC-Alarm-Windows.exe"
           # Sanity check without sending anything: the built app must find its link.

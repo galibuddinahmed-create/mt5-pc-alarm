@@ -1,7 +1,8 @@
 name: Battery saver test
 
 # Runs on work branches: wait for it to be green before merging to main (main publishes at once).
-# It uses a throwaway link and a fake relay, never the real secrets, so the owner's phone can't ring.
+# It uses a throwaway link and a fake relay, never the real link, so the owner's phone can't ring (its Firebase
+# messages go to the throwaway link's topic or the emulator's own address).
 on:
   push:
     branches-ignore: [main]
@@ -23,6 +24,12 @@ jobs:
       LINK_TOPIC: emulatortest
       LINK_KEY: AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=
       LINK_RELAY: http://10.0.2.2:8765/
+      # The real Firebase project, but the throwaway link above gives a topic the owner's phone isn't on.
+      FCM_PROJECT_ID: ${{ secrets.FCM_PROJECT_ID }}
+      FCM_APP_ID: ${{ secrets.FCM_APP_ID }}
+      FCM_API_KEY: ${{ secrets.FCM_API_KEY }}
+      FCM_SENDER_ID: ${{ secrets.FCM_SENDER_ID }}
+      FCM_SERVICE_ACCOUNT: ${{ secrets.FCM_SERVICE_ACCOUNT }}
 
     steps:
       - name: Get the code
