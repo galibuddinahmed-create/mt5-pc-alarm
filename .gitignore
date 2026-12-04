@@ -20,3 +20,4 @@ bridge.log
 
 # Local builds of the Windows app
 pc/build/
+__pycache__/
