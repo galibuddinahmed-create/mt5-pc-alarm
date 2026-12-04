@@ -1,10 +1,35 @@
 # MT5 PC Alarm – notes for Claude
 
-Two parts: an Android app (Kotlin, no AndroidX, no dependencies) that rings an alarm, and "MT5 PC Alarm
-for Windows" (`pc/`, a WinForms tray app, one .exe) that sends every MT5 `Alert(...)` on the PC to it. The owner asked
+Two parts: an Android app (Kotlin, no AndroidX of its own; only dependency Firebase Messaging) that rings
+an alarm, and "MT5 PC Alarm for Windows" (`pc/`, a WinForms tray app, one .exe) that sends every MT5
+`Alert(...)` on the PC to it. The owner asked
 for this explicitly **instead of reading phone notifications** (MT Alarm, the sibling app, does that and
 Play Protect blocked it). Never add a NotificationListenerService here.
 The owner is a non-coder on a Xiaomi phone: explain manual steps plainly, Xiaomi-specific.
+
+## Routes (owner's choice 2026-12-04: "use wifi as the base and firebase as backup")
+
+Every PC message carries a random `"mid"` and is sent **every way**; the phone's `Delivery` acts on each
+mid once (whichever copy is first; remembered only after `Inbox` handled it), logging "Alert came by X".
+1. **Wi-Fi link** (`DirectLink.kt` / `pc/DirectLink.cs`, protocol in `tests/direct_reference.py`): the
+   phone listens on TCP+UDP 47823 (MulticastLock only while unlinked); the PC broadcasts a search
+   (255.255.255.255 + each subnet's broadcast), the phone answers unicast with its port, the PC connects
+   out (no firewall change: Windows allows unicast answers to broadcasts and outbound TCP). Handshake with
+   HMAC proofs from authKey = HMAC(secret,"mt5pcalarm-auth"); frames = 4-byte length + `m1.` sealed JSON;
+   PC pings every 20 s, 50 s silence = dead; search every 15 s while unlinked (and on network change /
+   wake). After linking the phone sends `hello` (app version + its FCM token); the PC sends a check-in
+   over the link. Android 17 (targetSdk 37) needs runtime `ACCESS_LOCAL_NETWORK` (Setup step on API 37+).
+2. **Firebase Cloud Messaging** (`Push.kt` / `pc/Fcm.cs`): owner's Firebase project `mt5-pc-alarm`
+   (Spark), Android app registered; the phone app is set up from BuildConfig (secrets FCM_PROJECT_ID,
+   FCM_APP_ID, FCM_API_KEY, FCM_SENDER_ID; no google-services plugin) and subscribes to topic
+   `mt5pca-` + hex(HMAC(secret,"mt5pcalarm-push")[:16]). The PC signs in as service account
+   `mt5-pc-alarm-sender@…` (role: FCM API Admin only; key pair made on the PC, public half uploaded, key
+   id 4a559d2e…; private key in `%USERPROFILE%\MT5PcAlarm\fcm.json` + `fcm-key.pem` and secret
+   FCM_SERVICE_ACCOUNT, baked into the exe as base64 `BakedLink.FcmKey`). Sends to the phone's token
+   (learnt over Wi-Fi, saved in `push.txt`) else the topic; UNREGISTERED → back to the topic. Alerts
+   HIGH priority, check-ins NORMAL, ttl 12 h. Key 417e1ec6… (made in the console, its file was lost by
+   the browser pane) is unused.
+3. **ntfy.sh relay** (until the owner confirms Firebase works on the phone; then retire it).
 
 ## Build
 
@@ -13,9 +38,10 @@ The owner is a non-coder on a Xiaomi phone: explain manual steps plainly, Xiaomi
   and secrets as the owner's other apps; never regenerate the key. Two more secrets, `LINK_TOPIC` and
   `LINK_KEY`, are baked into `BuildConfig`; they must equal `%USERPROFILE%\MT5PcAlarm\link.txt` on the PC.
 - Windows app: C# 5 (`csc.exe` from .NET Framework 4: no `$""`, no `?.`, no expression-bodied members),
-  built by `pc/build.ps1` (Program, Bridge, AlertWindows, Installer, TrayApp, BakedLink + `app.ico`).
-  CI job `windows-app` (windows-latest, after the APK job creates the release) writes LINK_TOPIC/LINK_KEY
-  and the version into `BakedLink.cs`, builds, checks `--check-link`, and uploads
+  built by `pc/build.ps1` (Program, Bridge, DirectLink, Fcm, AlertWindows, Installer, TrayApp, BakedLink
+  + `app.ico`). CI job `windows-app` (windows-latest, after the APK job creates the release) writes
+  LINK_TOPIC/LINK_KEY, the version and FcmKey into `BakedLink.cs`, builds, checks `--check-link` and
+  `--selftest` (Wi-Fi proofs, push topic, seal/open vs fixed vectors also in `LinkTest`), and uploads
   `MT5-PC-Alarm-Windows.exe` to the same release. Keep `BakedLink.cs` empty in git. The .exe installs
   itself into `%USERPROFILE%\MT5PcAlarm\MT5PcAlarm.exe` (not AppData: the Claude app's AppData/registry
   writes are virtualised), registers the Task Scheduler task "MT5 PC Alarm" (log-on trigger only,
@@ -31,7 +57,9 @@ The owner is a non-coder on a Xiaomi phone: explain manual steps plainly, Xiaomi
   after an exception; `GetStatus()` feeds the window/icon (Verdict: red = not linked or relay unreachable
   > 1 min, amber = no MT5 open / reconnecting / waiting, green otherwise); relay health = GET
   `/v1/health` once a minute when nothing was sent. Quit from the tray sends a `closed` heartbeat (the
-  phone shows "PC app closed"); quitting for an update doesn't. 250 ms loop. **Instant path** (`AlertWindows.cs`): EnumWindows for `#32770`
+  phone shows "PC app closed"); quitting for an update doesn't. 100 ms loop (engine 2.1; logs every
+  10th tick). Each backup route (Firebase, relay) has its own queue and back-off (`Route`, `Pump`);
+  Firebase is dry-run checked every 5 idle minutes for the status. **Instant path** (`AlertWindows.cs`): EnumWindows for `#32770`
   "Alert" dialogs of terminal64.exe processes, **hidden ones too** (closing the Alert window only hides it
   and its list keeps every alert since MT5 started; skipping hidden windows at start-up made old rows look
   new – "+4 more" bug, 2026-11-18); per window handle tracks LVM_GETITEMCOUNT of its
@@ -90,3 +118,13 @@ The owner is a non-coder on a Xiaomi phone: explain manual steps plainly, Xiaomi
   `schtasks /Run /TN "MT5 PC Alarm"` to restart the real one. **Delete
   `%USERPROFILE%\MT5PcAlarm\state.txt` before that restart**: otherwise the real app resumes its logs
   from before the test and sends the test alerts to the phone (happened 2026-11-18 15:07).
+- Testing the Wi-Fi link / Firebase on the PC without the phone: a `--portable` copy has its own instance
+  name (`Local\MT5PcAlarm.Portable`), so it can run next to the installed app (MT5 test alerts would
+  still reach the phone through the installed app). `python tests/fake_phone.py --key <throwaway key>
+  [--push-token T] [--no-pong]` plays the phone on 127.0.0.1:47823; run the copy with `--direct-peer
+  127.0.0.1:47823` (`--test` then also links and sends over Wi-Fi). Put a copy of fcm.json next to it
+  for Firebase (sends to the throwaway link's topic, which nobody listens on). Verified 2026-12-04:
+  handshake, check-in on link, pings, silence → redial, phone gone → down, bad token → topic.
+- The emulator test also plays the PC over `adb forward tcp:47823` (Wi-Fi cases; the UDP search via
+  `adb emu redir`) and sends real Firebase messages (secret FCM_SERVICE_ACCOUNT) to the throwaway
+  link's topic and to the emulator's token from its hello.
