@@ -12,8 +12,14 @@ import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
+import android.view.Gravity
+import android.view.View
 import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 
@@ -25,7 +31,10 @@ class SetupActivity : Activity() {
 
     private lateinit var prefs: Prefs
     private lateinit var column: LinearLayout
+    private lateinit var progressLabel: TextView
+    private lateinit var progressBar: ProgressBar
     private val refreshers = mutableListOf<() -> Unit>()
+    private val autoChecks = mutableListOf<() -> Boolean>()
 
     private val isXiaomi: Boolean
         get() = listOf(Build.MANUFACTURER, Build.BRAND).any {
@@ -40,21 +49,16 @@ class SetupActivity : Activity() {
             setPadding(dp(16), dp(16), dp(16), dp(32))
         }
         val scroll = ScrollView(this).apply {
+            setBackgroundColor(getColor(R.color.bg_canvas))
             clipToPadding = false
+            isFillViewport = true
             addView(column)
         }
         setContentView(scroll)
         scroll.padForSystemBars()
 
-        heading("Phone setup")
-        paragraph(
-            "MT5 PC Alarm stays connected to your PC all the time – straight over your Wi-Fi when the phone " +
-                "is on the same Wi-Fi as the PC, through Google (Firebase) when it isn't – so an alert rings within " +
-                "a second or two. Android phones hold back background apps to save battery – Xiaomi, Redmi and POCO " +
-                "phones especially. Do each step below once. You can come back here any time from " +
-                "“Phone setup guide”.\n\nThe app doesn't need to read your notifications or anything else on " +
-                "the phone."
-        )
+        addTopBar()
+        addSummaryCard()
 
         var n = 1
         step(n++, "Allow notifications", "Lets the app show the “Stop alarm” pop-up while it rings.",
@@ -129,13 +133,20 @@ class SetupActivity : Activity() {
 
         column.addView(Button(this).apply {
             text = "Done"
+            textSize = 15f
+            isAllCaps = false
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(getColor(R.color.text_on_accent))
+            setBackgroundResource(R.drawable.bg_btn_primary)
+            stateListAnimator = null
+            minHeight = dp(48)
             setOnClickListener {
                 prefs.setupDone = true
                 LinkService.start(this@SetupActivity)
                 finish()
             }
         }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = dp(28)
+            topMargin = dp(18)
         })
 
         // Android 13+: ask for notification permission straight away the first time.
@@ -149,29 +160,109 @@ class SetupActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        refreshers.forEach { it() }
+        refreshAll()
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        refreshers.forEach { it() }
+        refreshAll()
         LinkService.start(this)
     }
 
-    private fun heading(text: String) {
-        column.addView(TextView(this).apply {
-            this.text = text
-            textSize = 24f
-            setTypeface(typeface, Typeface.BOLD)
-            setPadding(0, 0, 0, dp(8))
-        })
+    private fun refreshAll() {
+        refreshers.forEach { it() }
+        val total = autoChecks.size.coerceAtLeast(1)
+        val done = autoChecks.count { it() }
+        progressBar.max = total
+        progressBar.progress = done
+        progressLabel.text = if (done == total) {
+            "All $total automatic checks complete"
+        } else {
+            "$done of $total automatic checks complete"
+        }
+        progressLabel.setTextColor(getColor(if (done == total) R.color.status_ok else R.color.text_primary))
     }
 
-    private fun paragraph(text: String) {
-        column.addView(TextView(this).apply {
-            this.text = text
-            textSize = 15f
+    private fun addTopBar() {
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                bottomMargin = dp(16)
+            }
+        }
+        val back = ImageButton(this).apply {
+            setBackgroundResource(R.drawable.bg_icon_btn)
+            setImageResource(R.drawable.ic_back)
+            setColorFilter(getColor(R.color.text_primary))
+            contentDescription = "Back"
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            layoutParams = LinearLayout.LayoutParams(dp(42), dp(42))
+            setOnClickListener { finish() }
+        }
+        val title = TextView(this).apply {
+            text = "Phone setup"
+            textSize = 20f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(getColor(R.color.text_primary))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                marginStart = dp(12)
+            }
+        }
+        bar.addView(back)
+        bar.addView(title)
+        column.addView(bar)
+    }
+
+    private fun addSummaryCard() {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.bg_card)
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                bottomMargin = dp(14)
+            }
+        }
+        card.addView(TextView(this).apply {
+            text = "MT5 PC Alarm stays connected to your PC all the time – straight over your Wi-Fi when the phone " +
+                "is on the same Wi-Fi as the PC, through Google (Firebase) when it isn't – so an alert rings within " +
+                "a second or two. Android phones hold back background apps to save battery – Xiaomi, Redmi and POCO " +
+                "phones especially. Do each step below once.\n\nThe app doesn't need to read your notifications or " +
+                "anything else on the phone."
+            textSize = 14f
+            setTextColor(getColor(R.color.text_secondary))
+            setLineSpacing(dp(3).toFloat(), 1f)
         })
+        card.addView(dividerView().apply {
+            (layoutParams as LinearLayout.LayoutParams).apply {
+                topMargin = dp(12)
+                bottomMargin = dp(12)
+            }
+        })
+        progressLabel = TextView(this).apply {
+            textSize = 13f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(getColor(R.color.text_primary))
+        }
+        progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            progressDrawable = getDrawable(R.drawable.progress_setup)
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(8)).apply {
+                topMargin = dp(8)
+            }
+        }
+        card.addView(progressLabel)
+        card.addView(progressBar)
+        column.addView(card)
     }
 
     private fun step(
@@ -181,29 +272,123 @@ class SetupActivity : Activity() {
         isDone: (() -> Boolean)?,
         vararg buttons: Pair<String, () -> Unit>,
     ) {
-        val titleView = TextView(this).apply {
-            textSize = 17f
-            setTypeface(typeface, Typeface.BOLD)
-            setPadding(0, dp(22), 0, dp(4))
+        if (isDone != null) autoChecks += isDone
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.bg_card)
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                bottomMargin = dp(10)
+            }
         }
-        column.addView(titleView)
-        column.addView(TextView(this).apply {
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val badge = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(28), dp(28)).apply {
+                marginEnd = dp(10)
+            }
+        }
+        val badgeNumber = TextView(this).apply {
+            text = number.toString()
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(getColor(R.color.text_secondary))
+            layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+        }
+        val badgeCheck = ImageView(this).apply {
+            setImageResource(R.drawable.ic_check_circle)
+            setColorFilter(getColor(R.color.status_ok))
+            layoutParams = FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER)
+            visibility = View.GONE
+        }
+        badge.addView(badgeNumber)
+        badge.addView(badgeCheck)
+
+        val titleView = TextView(this).apply {
+            text = title
+            textSize = 16f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(getColor(R.color.text_primary))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(8)
+            }
+        }
+
+        val pill = TextView(this).apply {
+            textSize = 11f
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(dp(9), dp(3), dp(9), dp(3))
+        }
+
+        header.addView(badge)
+        header.addView(titleView)
+        header.addView(pill)
+        card.addView(header)
+
+        card.addView(TextView(this).apply {
             text = body
-            textSize = 15f
+            textSize = 14f
+            setTextColor(getColor(R.color.text_secondary))
+            setLineSpacing(dp(3).toFloat(), 1f)
+            setPadding(0, dp(8), 0, 0)
         })
-        for ((label, action) in buttons) {
-            column.addView(Button(this).apply {
+
+        buttons.forEachIndexed { index, (label, action) ->
+            val isPrimaryAction = index == 0
+            card.addView(Button(this).apply {
                 text = label
+                textSize = 14f
+                isAllCaps = false
+                setTypeface(typeface, if (isPrimaryAction) Typeface.BOLD else Typeface.NORMAL)
+                setTextColor(getColor(if (isPrimaryAction) R.color.brand_text else R.color.text_secondary))
+                setBackgroundResource(if (isPrimaryAction) R.drawable.bg_btn_tonal else R.drawable.bg_btn_outlined)
+                stateListAnimator = null
+                minHeight = dp(44)
+                setPadding(dp(14), 0, dp(14), 0)
                 setOnClickListener { action() }
+            }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(if (index == 0) 12 else 8)
             })
         }
+
+        column.addView(card)
+
         val refresh = {
-            val mark = when (isDone?.invoke()) {
-                true -> "✅ "
-                false -> "⬜ "
-                null -> ""
+            when (isDone?.invoke()) {
+                true -> {
+                    badge.setBackgroundResource(R.drawable.bg_step_badge_done)
+                    badgeNumber.visibility = View.GONE
+                    badgeCheck.visibility = View.VISIBLE
+                    pill.text = "Done"
+                    pill.setTextColor(getColor(R.color.status_ok))
+                    pill.setBackgroundResource(R.drawable.bg_chip_ok)
+                }
+                false -> {
+                    badge.setBackgroundResource(R.drawable.bg_step_badge)
+                    badgeNumber.visibility = View.VISIBLE
+                    badgeCheck.visibility = View.GONE
+                    pill.text = "Needed"
+                    pill.setTextColor(getColor(R.color.status_warn))
+                    pill.setBackgroundResource(R.drawable.bg_chip_warn)
+                }
+                null -> {
+                    badge.setBackgroundResource(R.drawable.bg_step_badge)
+                    badgeNumber.visibility = View.VISIBLE
+                    badgeCheck.visibility = View.GONE
+                    pill.text = "Manual"
+                    pill.setTextColor(getColor(R.color.text_secondary))
+                    pill.setBackgroundResource(R.drawable.bg_chip)
+                }
             }
-            titleView.text = "$mark$number. $title"
         }
         refresh()
         refreshers += refresh

@@ -1,24 +1,31 @@
 package com.gahmed.mt5pcalarm
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.app.TimePickerDialog
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.os.Bundle
 import android.text.format.DateFormat
+import android.view.Gravity
 import android.view.View
-import android.widget.AdapterView
-import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.Spinner
 import android.widget.Switch
 import android.widget.TextView
 
 class SettingsActivity : Activity() {
 
     private lateinit var prefs: Prefs
-    private lateinit var quietStartButton: Button
-    private lateinit var quietEndButton: Button
+    private lateinit var ringTimeView: TextView
+    private lateinit var quietSubView: TextView
+    private lateinit var quietTimesRow: View
+    private lateinit var quietStartButton: View
+    private lateinit var quietEndButton: View
+    private lateinit var quietStartText: TextView
+    private lateinit var quietEndText: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -26,15 +33,12 @@ class SettingsActivity : Activity() {
         findViewById<View>(R.id.root).padForSystemBars()
         prefs = Prefs(this)
 
-        renderTerminals()
+        findViewById<ImageButton>(R.id.btnBack).setOnClickListener { finish() }
 
-        setUpSpinner(
-            findViewById(R.id.spRingTime),
-            Prefs.RING_SECONDS.map { "Ring for up to ${ringTime(it)}" },
-            Prefs.RING_SECONDS.indexOf(prefs.ringSeconds).coerceAtLeast(0),
-        ) { position ->
-            prefs.ringSeconds = Prefs.RING_SECONDS[position]
-        }
+        ringTimeView = findViewById(R.id.tvRingTime)
+        renderRingTime()
+        findViewById<View>(R.id.rowRingTime).setOnClickListener { pickRingTime() }
+
         findViewById<Switch>(R.id.swVibrate).apply {
             isChecked = prefs.vibrate
             setOnCheckedChangeListener { _, checked -> prefs.vibrate = checked }
@@ -42,8 +46,13 @@ class SettingsActivity : Activity() {
         findViewById<Button>(R.id.btnTestAlarm).setOnClickListener { ringTestAlarm() }
 
         val quietSwitch = findViewById<Switch>(R.id.swQuiet)
+        quietSubView = findViewById(R.id.tvQuietSub)
+        quietTimesRow = findViewById(R.id.llQuietTimes)
         quietStartButton = findViewById(R.id.btnQuietStart)
         quietEndButton = findViewById(R.id.btnQuietEnd)
+        quietStartText = findViewById(R.id.tvQuietStart)
+        quietEndText = findViewById(R.id.tvQuietEnd)
+
         quietSwitch.isChecked = prefs.quietEnabled
         quietSwitch.setOnCheckedChangeListener { _, checked ->
             prefs.quietEnabled = checked
@@ -63,9 +72,22 @@ class SettingsActivity : Activity() {
         }
         renderQuietHours()
 
-        findViewById<Button>(R.id.btnSetup).setOnClickListener {
+        val howBody = findViewById<TextView>(R.id.tvHowItWorks)
+        val howChevron = findViewById<ImageView>(R.id.ivHowChevron)
+        findViewById<View>(R.id.rowHowItWorks).setOnClickListener {
+            val expand = howBody.visibility != View.VISIBLE
+            howBody.visibility = if (expand) View.VISIBLE else View.GONE
+            howChevron.rotation = if (expand) 180f else 0f
+        }
+
+        findViewById<View>(R.id.rowSetup).setOnClickListener {
             startActivity(Intent(this, SetupActivity::class.java))
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        renderTerminals()
     }
 
     /** One switch per MT5 the PC has told us about. */
@@ -76,43 +98,87 @@ class SettingsActivity : Activity() {
         if (names.isEmpty()) {
             column.addView(TextView(this).apply {
                 text = getString(R.string.terminals_empty)
-                textSize = 15f
+                textSize = 14f
+                setTextColor(getColor(R.color.text_secondary))
+                setLineSpacing(dp(2).toFloat(), 1f)
             })
             return
         }
-        for (name in names) {
-            column.addView(Switch(this).apply {
-                text = "Ring for $name"
-                textSize = 16f
+        val openMap = prefs.pcTerminals.associate { it.name to it.open }
+        names.forEachIndexed { index, name ->
+            if (index > 0) {
+                column.addView(dividerView().apply {
+                    (layoutParams as LinearLayout.LayoutParams).apply {
+                        topMargin = dp(8)
+                        bottomMargin = dp(8)
+                    }
+                })
+            }
+            val isOpen = openMap[name] == true
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                minimumHeight = dp(48)
+            }
+            val dot = View(this).apply {
+                setBackgroundResource(R.drawable.bg_dot)
+                backgroundTintList = ColorStateList.valueOf(
+                    getColor(if (isOpen) R.color.status_ok else R.color.text_muted)
+                )
+                layoutParams = LinearLayout.LayoutParams(dp(8), dp(8)).apply {
+                    marginEnd = dp(12)
+                }
+            }
+            val labels = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = dp(12)
+                }
+            }
+            labels.addView(TextView(this).apply {
+                text = name
+                textSize = 15f
+                setTextColor(getColor(R.color.text_primary))
+            })
+            labels.addView(TextView(this).apply {
+                text = if (isOpen) "Open on PC" else "Closed on PC"
+                textSize = 12f
+                setTextColor(getColor(if (isOpen) R.color.status_ok else R.color.text_muted))
+            })
+            val toggle = Switch(this).apply {
                 minHeight = dp(48)
                 isChecked = !prefs.isMuted(name)
                 setOnCheckedChangeListener { _, checked -> prefs.setMuted(name, !checked) }
-            }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+            }
+            row.addView(dot)
+            row.addView(labels)
+            row.addView(toggle)
+            column.addView(row)
         }
+    }
+
+    private fun renderRingTime() {
+        ringTimeView.text = ringTime(prefs.ringSeconds)
+    }
+
+    private fun pickRingTime() {
+        val options = Prefs.RING_SECONDS.map { ringTime(it) }.toTypedArray()
+        val selected = Prefs.RING_SECONDS.indexOf(prefs.ringSeconds).coerceAtLeast(0)
+        AlertDialog.Builder(this)
+            .setTitle("Stop ringing after")
+            .setSingleChoiceItems(options, selected) { dialog, which ->
+                prefs.ringSeconds = Prefs.RING_SECONDS[which]
+                renderRingTime()
+                dialog.dismiss()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun ringTime(seconds: Int): String = when {
         seconds < 60 -> "$seconds seconds"
         seconds == 60 -> "1 minute"
         else -> "${seconds / 60} minutes"
-    }
-
-    /** Calls [onChange] only when the user picks something different. */
-    private fun setUpSpinner(spinner: Spinner, labels: List<String>, selected: Int, onChange: (Int) -> Unit) {
-        spinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, labels).also {
-            it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
-        }
-        spinner.setSelection(selected)
-        var current = selected
-        spinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                if (position == current) return
-                current = position
-                onChange(position)
-            }
-
-            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
-        }
     }
 
     private fun pickTime(current: Int, onPicked: (Int) -> Unit) {
@@ -127,9 +193,15 @@ class SettingsActivity : Activity() {
 
     private fun renderQuietHours() {
         val enabled = prefs.quietEnabled
-        quietStartButton.text = "From ${Times.ofDay(this, prefs.quietStart)}"
-        quietEndButton.text = "Until ${Times.ofDay(this, prefs.quietEnd)}"
+        quietStartText.text = Times.ofDay(this, prefs.quietStart)
+        quietEndText.text = Times.ofDay(this, prefs.quietEnd)
+        quietSubView.text = if (enabled) {
+            "Silent from ${Times.ofDay(this, prefs.quietStart)} to ${Times.ofDay(this, prefs.quietEnd)}"
+        } else {
+            "Off – rings 24/7"
+        }
         quietStartButton.isEnabled = enabled
         quietEndButton.isEnabled = enabled
+        quietTimesRow.alpha = if (enabled) 1f else 0.45f
     }
 }

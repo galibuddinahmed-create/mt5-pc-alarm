@@ -7,6 +7,7 @@ import android.os.Build
 import android.text.format.DateFormat
 import android.view.View
 import android.view.WindowInsets
+import android.widget.LinearLayout
 import android.widget.Toast
 import java.time.Instant
 import java.time.LocalDate
@@ -19,6 +20,50 @@ inline fun <reified T : Any> Context.systemService(): T = getSystemService(T::cl
 fun Context.dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
 fun Context.toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+
+private val STATUS_PREFIXES = listOf("✅", "⚠️", "⚠", "❌", "⏳", "🌙", "⏰", "⌛", "🔕", "↳")
+
+fun stripLeadingStatusEmoji(text: String): String {
+    var s = text.trimStart()
+    var changed = true
+    while (changed) {
+        changed = false
+        for (prefix in STATUS_PREFIXES) {
+            if (s.startsWith(prefix)) {
+                s = s.removePrefix(prefix).trimStart()
+                changed = true
+                break
+            }
+        }
+    }
+    return s
+}
+
+fun Context.dividerView(marginHorizontalDp: Int = 0): View = View(this).apply {
+    setBackgroundColor(getColor(R.color.divider))
+    layoutParams = LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT,
+        dp(1).coerceAtLeast(1),
+    ).apply {
+        val margin = dp(marginHorizontalDp)
+        marginStart = margin
+        marginEnd = margin
+    }
+}
+
+fun Context.routeBadge(report: Health.Report): String {
+    val first = report.checks.firstOrNull()?.text.orEmpty()
+    return when {
+        "over Wi-Fi" in first -> "Wi-Fi · Instant"
+        "Firebase" in first && "Connecting" !in first -> "Firebase"
+        "Connecting" in first -> "Connecting"
+        "Waiting for your PC" in first -> "Wi-Fi only"
+        "No internet" in first -> "Offline"
+        "isn't running" in first -> "Stopped"
+        "isn't linked" in first -> "Not linked"
+        else -> "Connected"
+    }
+}
 
 /**
  * Android 15+ draws every app behind the status and navigation bars.

@@ -1,9 +1,42 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="brand">#1565C0</color>
-    <color name="problem">#C62828</color>
-    <color name="status_ok">#2E7D32</color>
-    <color name="status_warn">#EF6C00</color>
-    <color name="background">#FAFAFA</color>
-    <color name="background_night">#121212</color>
+    <color name="ic_launcher_bg">#155EEF</color>
+
+    <color name="brand">#1D4ED8</color>
+    <color name="brand_soft">#DBEAFE</color>
+    <color name="brand_text">#1E40AF</color>
+
+    <color name="bg_canvas">#F2F5F9</color>
+    <color name="bg_surface">#FFFFFF</color>
+    <color name="bg_surface_subtle">#EBF0F6</color>
+    <color name="border_subtle">#DDE4EE</color>
+    <color name="divider">#E6ECF3</color>
+    <color name="ripple">#1F0F172A</color>
+
+    <color name="text_primary">#0F172A</color>
+    <color name="text_secondary">#475569</color>
+    <color name="text_muted">#64748B</color>
+    <color name="text_on_accent">#FFFFFF</color>
+
+    <color name="status_ok">#15803D</color>
+    <color name="status_ok_bg">#ECFDF5</color>
+    <color name="status_ok_border">#A7F3D0</color>
+
+    <color name="status_warn">#B45309</color>
+    <color name="status_warn_bg">#FFFBEB</color>
+    <color name="status_warn_border">#FDE68A</color>
+
+    <color name="problem">#B91C1C</color>
+    <color name="status_bad">#B91C1C</color>
+    <color name="status_bad_bg">#FEF2F2</color>
+    <color name="status_bad_border">#FECACA</color>
+
+    <color name="notif_ok">#16A34A</color>
+    <color name="notif_warn">#D97706</color>
+    <color name="notif_bad">#DC2626</color>
+
+    <color name="notif_dot_ok">#10B981</color>
+    <color name="notif_dot_warn">#F59E0B</color>
+    <color name="notif_dot_bad">#EF4444</color>
+    <color name="notif_dot_muted">#94A3B8</color>
 </resources>
