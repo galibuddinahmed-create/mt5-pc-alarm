@@ -136,7 +136,7 @@ class SetupActivity : Activity() {
             textSize = 15f
             isAllCaps = false
             setTypeface(typeface, Typeface.BOLD)
-            setTextColor(getColor(R.color.text_on_accent))
+            setTextColor(getColor(R.color.text_on_primary))
             setBackgroundResource(R.drawable.bg_btn_primary)
             stateListAnimator = null
             minHeight = dp(48)
