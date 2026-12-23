@@ -31,9 +31,11 @@ object Delivery {
             main.post {
                 try {
                     if (fresh && message is PcMessage.Alerts) Diary.add(app, "Alert came by $route")
-                    if (fresh) Inbox.handle(app, message!!, receivedAt)
+                    if (fresh) {
+                        Inbox.handle(app, message!!, receivedAt)
+                        if (mid != null) prefs.seenMids = saved
+                    }
                 } finally {
-                    if (mid != null) prefs.seenMids = saved
                     after?.invoke()
                     // The alarm's player holds its own wake lock; this covers getting there.
                     main.postDelayed({ if (wake.isHeld) wake.release() }, 5_000L)

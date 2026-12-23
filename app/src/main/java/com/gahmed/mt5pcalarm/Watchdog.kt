@@ -54,12 +54,14 @@ object Watchdog {
         LinkService.start(context)
         Push.start(context)
         DirectLink.ensure(context)
+        ConnectionMonitor.check(context)
         warnIfCutOff(context)
     }
 
     /** The service's tick. */
     fun tick(context: Context) {
         DirectLink.ensure(context)
+        ConnectionMonitor.check(context)
     }
 
     /** Firebase is set up and Google can reach the phone (Google Play services gets through a block on this app). */

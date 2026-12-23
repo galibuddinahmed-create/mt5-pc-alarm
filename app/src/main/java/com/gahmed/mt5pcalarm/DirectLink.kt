@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import org.json.JSONObject
 import java.io.DataInputStream
@@ -163,9 +165,9 @@ object DirectLink {
 
             socket.soTimeout = SILENT_MS
             val previous = current
-            current = socket
             lastFrame = SystemClock.elapsedRealtime()
             peer = socket.inetAddress.hostAddress
+            current = socket
             drop(previous)
             Diary.add(app, "Wi-Fi link to the PC is up ($peer)")
             updateMulticastLock(app, wanted = false)
@@ -180,7 +182,12 @@ object DirectLink {
                 val frame = ByteArray(length).also { input.readFully(it) }
                 lastFrame = SystemClock.elapsedRealtime()
                 val json = crypto.open(String(frame, Charsets.US_ASCII)) ?: continue
-                if (JSONObject(json).optString("type") == "ping") {
+                val isPing = try {
+                    JSONObject(json).optString("type") == "ping"
+                } catch (e: Exception) {
+                    continue
+                }
+                if (isPing) {
                     writeFrame(output, crypto.seal("""{"v":1,"type":"pong","t":${System.currentTimeMillis()}}"""))
                     continue
                 }
@@ -199,6 +206,7 @@ object DirectLink {
                 out = null
                 Diary.add(app, "Wi-Fi link to the PC is down")
                 updateMulticastLock(app, wanted = true)
+                Handler(Looper.getMainLooper()).post { ConnectionMonitor.check(app) }
                 Events.changed()
             }
             socket.closeQuietly()
