@@ -6,6 +6,8 @@ import android.app.TimePickerDialog
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.text.format.DateFormat
 import android.view.Gravity
 import android.view.View
@@ -26,6 +28,16 @@ class SettingsActivity : Activity() {
     private lateinit var quietEndButton: View
     private lateinit var quietStartText: TextView
     private lateinit var quietEndText: TextView
+    private lateinit var hotspotSubView: TextView
+    private lateinit var wifiDropSubView: TextView
+    private lateinit var monitorDelayView: TextView
+    private val handler = Handler(Looper.getMainLooper())
+    private val monitorRefresher = object : Runnable {
+        override fun run() {
+            renderConnectionMonitors()
+            handler.postDelayed(this, 2_000L)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -72,6 +84,31 @@ class SettingsActivity : Activity() {
         }
         renderQuietHours()
 
+        hotspotSubView = findViewById(R.id.tvHotspotSub)
+        wifiDropSubView = findViewById(R.id.tvWifiDropSub)
+        monitorDelayView = findViewById(R.id.tvMonitorDelay)
+        findViewById<Switch>(R.id.swHotspotAlarm).apply {
+            isChecked = prefs.hotspotAlarmEnabled
+            setOnCheckedChangeListener { _, checked ->
+                prefs.hotspotAlarmEnabled = checked
+                prefs.hotspotMonitorState = MonitorState()
+                ConnectionMonitor.check(this@SettingsActivity)
+                renderConnectionMonitors()
+            }
+        }
+        findViewById<Switch>(R.id.swWifiDropAlarm).apply {
+            isChecked = prefs.wifiDropAlarmEnabled
+            setOnCheckedChangeListener { _, checked ->
+                prefs.wifiDropAlarmEnabled = checked
+                prefs.wifiDropMonitorState = MonitorState()
+                ConnectionMonitor.check(this@SettingsActivity)
+                renderConnectionMonitors()
+            }
+        }
+        findViewById<View>(R.id.rowMonitorDelay).setOnClickListener { pickMonitorDelay() }
+        renderMonitorDelay()
+        renderConnectionMonitors()
+
         val howBody = findViewById<TextView>(R.id.tvHowItWorks)
         val howChevron = findViewById<ImageView>(R.id.ivHowChevron)
         findViewById<View>(R.id.rowHowItWorks).setOnClickListener {
@@ -88,6 +125,12 @@ class SettingsActivity : Activity() {
     override fun onResume() {
         super.onResume()
         renderTerminals()
+        handler.post(monitorRefresher)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        handler.removeCallbacks(monitorRefresher)
     }
 
     /** One switch per MT5 the PC has told us about. */
@@ -189,6 +232,30 @@ class SettingsActivity : Activity() {
             current % 60,
             DateFormat.is24HourFormat(this),
         ).show()
+    }
+
+    private fun renderMonitorDelay() {
+        monitorDelayView.text = ringTime(prefs.monitorDelaySeconds)
+    }
+
+    private fun pickMonitorDelay() {
+        val options = Prefs.MONITOR_DELAY_SECONDS.map { ringTime(it) }.toTypedArray()
+        val selected = Prefs.MONITOR_DELAY_SECONDS.indexOf(prefs.monitorDelaySeconds).coerceAtLeast(0)
+        AlertDialog.Builder(this)
+            .setTitle("Alert delay")
+            .setSingleChoiceItems(options, selected) { dialog, which ->
+                prefs.monitorDelaySeconds = Prefs.MONITOR_DELAY_SECONDS[which]
+                renderMonitorDelay()
+                renderConnectionMonitors()
+                dialog.dismiss()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun renderConnectionMonitors() {
+        hotspotSubView.text = ConnectionMonitor.hotspotSummary(this)
+        wifiDropSubView.text = ConnectionMonitor.wifiDropSummary(this)
     }
 
     private fun renderQuietHours() {

@@ -56,6 +56,15 @@ class LinkService : Service() {
         }
     }
     private var listening = false
+    private var listeningAp = false
+
+    private val apChanges = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            HotspotDetector.onBroadcast(intent)
+            ConnectionMonitor.check(context)
+            Events.changed()
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -105,6 +114,14 @@ class LinkService : Service() {
             }
             listening = false
         }
+        if (listeningAp) {
+            try {
+                unregisterReceiver(apChanges)
+            } catch (e: Exception) {
+                // Already gone.
+            }
+            listeningAp = false
+        }
         if (running === this) running = null
         lastShown = null
         DirectLink.stop(this)
@@ -150,6 +167,17 @@ class LinkService : Service() {
             listening = true
         } catch (e: Exception) {
             // The tick still checks everything.
+        }
+        try {
+            val apFilter = IntentFilter(HotspotDetector.ACTION_WIFI_AP_STATE_CHANGED)
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(apChanges, apFilter, Context.RECEIVER_EXPORTED)
+            } else {
+                registerReceiver(apChanges, apFilter)
+            }
+            listeningAp = true
+        } catch (e: Exception) {
+            // Reflection and interface checks still run on each tick.
         }
     }
 

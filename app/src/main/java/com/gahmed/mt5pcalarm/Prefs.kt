@@ -36,6 +36,48 @@ class Prefs(context: Context) {
     var quietEnd: Int
         get() = sp.getInt(K_QUIET_END, 7 * 60)
         set(value) = sp.edit().putInt(K_QUIET_END, value).apply()
+    /** Off by default: ring once if the phone's hotspot turns off (best-effort detection). */
+    var hotspotAlarmEnabled: Boolean
+        get() = sp.getBoolean(K_HOTSPOT_ALARM, false)
+        set(value) = sp.edit().putBoolean(K_HOTSPOT_ALARM, value).apply()
+    /** Off by default: ring once if the direct Wi-Fi link to the PC drops. */
+    var wifiDropAlarmEnabled: Boolean
+        get() = sp.getBoolean(K_WIFI_DROP_ALARM, false)
+        set(value) = sp.edit().putBoolean(K_WIFI_DROP_ALARM, value).apply()
+    /** How long a hotspot-off or link-drop state must last before ringing. */
+    var monitorDelaySeconds: Int
+        get() = sp.getInt(K_MONITOR_DELAY_SECONDS, 60)
+        set(value) = sp.edit().putInt(K_MONITOR_DELAY_SECONDS, value).apply()
+    /** True once an AP network interface (ap0, swlan0, wlan1, etc.) was observed up on this phone. */
+    var hotspotInterfaceSeen: Boolean
+        get() = sp.getBoolean(K_HOTSPOT_IFACE_SEEN, false)
+        set(value) = sp.edit().putBoolean(K_HOTSPOT_IFACE_SEEN, value).apply()
+    var hotspotMonitorState: MonitorState
+        get() = MonitorState(
+            armed = sp.getBoolean(K_HOTSPOT_ARMED, false),
+            downSince = sp.getLong(K_HOTSPOT_DOWN_SINCE, 0L),
+            alerted = sp.getBoolean(K_HOTSPOT_ALERTED, false),
+        )
+        set(value) {
+            sp.edit()
+                .putBoolean(K_HOTSPOT_ARMED, value.armed)
+                .putLong(K_HOTSPOT_DOWN_SINCE, value.downSince)
+                .putBoolean(K_HOTSPOT_ALERTED, value.alerted)
+                .apply()
+        }
+    var wifiDropMonitorState: MonitorState
+        get() = MonitorState(
+            armed = sp.getBoolean(K_WIFI_DROP_ARMED, false),
+            downSince = sp.getLong(K_WIFI_DROP_DOWN_SINCE, 0L),
+            alerted = sp.getBoolean(K_WIFI_DROP_ALERTED, false),
+        )
+        set(value) {
+            sp.edit()
+                .putBoolean(K_WIFI_DROP_ARMED, value.armed)
+                .putLong(K_WIFI_DROP_DOWN_SINCE, value.downSince)
+                .putBoolean(K_WIFI_DROP_ALERTED, value.alerted)
+                .apply()
+        }
     var setupDone: Boolean
         get() = sp.getBoolean(K_SETUP_DONE, false)
         set(value) = sp.edit().putBoolean(K_SETUP_DONE, value).apply()
@@ -127,6 +169,7 @@ class Prefs(context: Context) {
     companion object {
         const val FILE = "mt5_pc_alarm"
         val RING_SECONDS = listOf(30, 60, 120, 300, 600, 900)
+        val MONITOR_DELAY_SECONDS = listOf(15, 30, 60, 120, 300)
 
         private const val K_ALARMS = "alarms_enabled"
         private const val K_RING_SECONDS = "ring_seconds"
@@ -134,6 +177,16 @@ class Prefs(context: Context) {
         private const val K_QUIET = "quiet_enabled"
         private const val K_QUIET_START = "quiet_start"
         private const val K_QUIET_END = "quiet_end"
+        private const val K_HOTSPOT_ALARM = "hotspot_alarm_enabled"
+        private const val K_WIFI_DROP_ALARM = "wifi_drop_alarm_enabled"
+        private const val K_MONITOR_DELAY_SECONDS = "monitor_delay_seconds"
+        private const val K_HOTSPOT_IFACE_SEEN = "hotspot_iface_seen"
+        private const val K_HOTSPOT_ARMED = "hotspot_armed"
+        private const val K_HOTSPOT_DOWN_SINCE = "hotspot_down_since"
+        private const val K_HOTSPOT_ALERTED = "hotspot_alerted"
+        private const val K_WIFI_DROP_ARMED = "wifi_drop_armed"
+        private const val K_WIFI_DROP_DOWN_SINCE = "wifi_drop_down_since"
+        private const val K_WIFI_DROP_ALERTED = "wifi_drop_alerted"
         // v2: shows the guide once more, for the battery saver steps.
         private const val K_SETUP_DONE = "setup_done_v2"
         private const val K_NOTIF_ASKED = "notification_permission_asked"

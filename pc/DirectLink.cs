@@ -273,7 +273,12 @@ static class DirectLink
         try
         {
             IAsyncResult attempt = c.BeginConnect(phone.Address, phone.Port, null, null);
-            if (!attempt.AsyncWaitHandle.WaitOne(ConnectTimeoutMs))
+            bool connected;
+            using (WaitHandle wait = attempt.AsyncWaitHandle)
+            {
+                connected = wait.WaitOne(ConnectTimeoutMs);
+            }
+            if (!connected)
             {
                 c.Close();
                 return false;
@@ -304,10 +309,10 @@ static class DirectLink
             {
                 client = c;
                 stream = s;
+                Peer = phone.Address.ToString();
+                LinkedSince = DateTime.UtcNow;
             }
             lastPhone = phone;
-            Peer = phone.Address.ToString();
-            LinkedSince = DateTime.UtcNow;
             Problem = null;
             misses = 0;
             Interlocked.Exchange(ref justLinked, 1);

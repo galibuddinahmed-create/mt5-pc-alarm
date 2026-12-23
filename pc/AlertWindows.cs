@@ -89,7 +89,9 @@ static class AlertWindows
         if (hwnd == IntPtr.Zero) return null;
         IntPtr length;
         if (SendMessageTimeout(hwnd, WM_GETTEXTLENGTH, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, TimeoutMs, out length) == IntPtr.Zero) return null;
-        var text = new StringBuilder(length.ToInt32() + 2);
+        int len = length.ToInt32();
+        if (len < 0) return null;
+        var text = new StringBuilder(len + 2);
         IntPtr copied;
         if (SendMessageTimeoutText(hwnd, WM_GETTEXT, (IntPtr)text.Capacity, text, SMTO_ABORTIFHUNG, TimeoutMs, out copied) == IntPtr.Zero) return null;
         return text.ToString();

@@ -201,6 +201,11 @@ class MainActivity : Activity() {
                 Net.hasInternet(this) -> "yes"
                 else -> "none"
             },
+            "Hotspot: " + HotspotDetector.read(this).let { "${it.state} (${it.source})" } +
+                " · alarm=" + (if (Prefs(this).hotspotAlarmEnabled) "on" else "off"),
+            "Wi-Fi drop alarm: " + (if (Prefs(this).wifiDropAlarmEnabled) "on" else "off") +
+                " · armed=" + Prefs(this).wifiDropMonitorState.armed +
+                " · delay=${Prefs(this).monitorDelaySeconds}s",
             "--- log",
             Diary.text(this),
         ).joinToString("\n")

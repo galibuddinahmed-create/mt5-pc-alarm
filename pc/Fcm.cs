@@ -238,16 +238,18 @@ static class Fcm
             var response = e.Response as HttpWebResponse;
             if (response != null)
             {
-                status = (int)response.StatusCode;
-                error = "HTTP " + status;
-                try
+                using (response)
                 {
-                    using (var reader = new StreamReader(response.GetResponseStream(), Encoding.UTF8)) answer = reader.ReadToEnd();
+                    status = (int)response.StatusCode;
+                    error = "HTTP " + status;
+                    try
+                    {
+                        using (var reader = new StreamReader(response.GetResponseStream(), Encoding.UTF8)) answer = reader.ReadToEnd();
+                    }
+                    catch (Exception)
+                    {
+                    }
                 }
-                catch (Exception)
-                {
-                }
-                response.Close();
             }
             else
             {

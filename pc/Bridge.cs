@@ -416,11 +416,19 @@ static class Bridge
         }
         while (r.Queue.Count > 0 && DateTime.UtcNow >= r.NextSend)
         {
+            int nextIndex = 0;
             var next = r.Queue[0];
+            if (next.WifiSentAt != DateTime.MinValue && DateTime.UtcNow - next.WifiSentAt < AckWait)
+            {
+                // Don't let a check-in waiting on its Wi-Fi ack hold up a real alert behind it.
+                int readyAlert = r.Queue.FindIndex(o => o.Kind == "alerts" &&
+                    (o.WifiSentAt == DateTime.MinValue || DateTime.UtcNow - o.WifiSentAt >= AckWait));
+                if (readyAlert < 0) break;
+                nextIndex = readyAlert;
+                next = r.Queue[nextIndex];
+            }
             if (next.WifiSentAt != DateTime.MinValue)
             {
-                // Sent over the Wi-Fi a moment ago: give the phone time to confirm it.
-                if (DateTime.UtcNow - next.WifiSentAt < AckWait) break;
                 if ((next.Kind == "alerts" || Verbose) && !next.NoAckLogged)
                 {
                     next.NoAckLogged = true;
@@ -431,7 +439,7 @@ static class Bridge
             int httpStatus;
             if (r.Send(next, out error, out httpStatus))
             {
-                r.Queue.RemoveAt(0);
+                r.Queue.RemoveAt(nextIndex);
                 if (r.Failures > 0) Log("Reached " + r.Name + " again.");
                 r.Failures = 0;
                 r.LastContact = DateTime.UtcNow;
@@ -442,7 +450,7 @@ static class Bridge
             if (httpStatus >= 400 && httpStatus < 500 && httpStatus != 429 && httpStatus != 408 && httpStatus != 401 && httpStatus != 403)
             {
                 // This one will never be taken (e.g. too big); don't let it block the rest.
-                r.Queue.RemoveAt(0);
+                r.Queue.RemoveAt(nextIndex);
                 Log(r.Name + " refused a message (" + error + "); skipped it.");
                 continue;
             }
@@ -617,6 +625,7 @@ static class Bridge
     static readonly Dictionary<IntPtr, WindowState> windowStates = new Dictionary<IntPtr, WindowState>();
     static readonly List<SentFromWindow> sentFromWindow = new List<SentFromWindow>();
     static bool firstWindowScan = true;
+    static int firstWindowScanRetries;
     static Dictionary<uint, string> terminalPids = new Dictionary<uint, string>();
     static DateTime nextPidScan = DateTime.MinValue;
     static string lastWindowError;
@@ -636,11 +645,24 @@ static class Bridge
             return found;
         }
 
+        bool missedOnFirstScan = false;
         foreach (AlertWindow w in AlertWindows.Find(terminalPids.Keys))
         {
             int rows = AlertWindows.RowCount(w.List);
-            if (rows < 0) continue; // MT5 busy: look again next tick
-            string text = (AlertWindows.TextOf(w.Edit) ?? "").Trim();
+            if (rows < 0)
+            {
+                // MT5 busy: look again next tick (and don't finish baseline scan yet).
+                if (firstWindowScan) missedOnFirstScan = true;
+                continue;
+            }
+            string rawText = AlertWindows.TextOf(w.Edit);
+            if (rawText == null && w.Edit != IntPtr.Zero)
+            {
+                // MT5 busy: keep the previous text so the next read doesn't look like a new alert.
+                if (firstWindowScan) missedOnFirstScan = true;
+                continue;
+            }
+            string text = (rawText ?? "").Trim();
             WindowState before;
             if (!windowStates.TryGetValue(w.Window, out before))
             {
@@ -676,7 +698,10 @@ static class Bridge
             sentFromWindow.Add(new SentFromWindow { Terminal = terminal, Text = text.Length > 0 ? text : null, At = now });
             for (int i = 1; i < added; i++) sentFromWindow.Add(new SentFromWindow { Terminal = terminal, Text = null, At = now });
         }
-        firstWindowScan = false;
+        if (firstWindowScan)
+        {
+            if (!missedOnFirstScan || ++firstWindowScanRetries >= 10) firstWindowScan = false;
+        }
 
         foreach (IntPtr gone in windowStates.Keys.Where(h => !AlertWindows.Exists(h)).ToList()) windowStates.Remove(gone);
         if (lastWindowError != null) SetStatus(s => s.WindowProblem = null);
